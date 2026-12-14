@@ -6,11 +6,19 @@ description, H1, canonical, запрет индексации (meta robots и X-
 robots.txt для Яндекса, YandexAdditional и Google, число слов. Только чтение,
 без зависимостей и без выполнения скриптов страницы.
 
+Ещё по каждой странице: сколько разных внутренних адресов в ссылках, сколько
+раз в тексте встречается цена (число с ₽ или «руб») и сколько форм.
+
 Сравнение с прошлым снимком (--sravnit) делит изменения на дрейф:
 - красное: появился noindex, Disallow в robots.txt, сменился canonical или
-  редирект, страница перестала отвечать 200;
-- жёлтое: изменились title, H1, description, robots.txt; адрес пропал из списка;
+  редирект, страница перестала отвечать 200, пропал H1, пропали цены или
+  форма;
+- жёлтое: изменились title, H1, description, robots.txt; слов в тексте
+  больше или меньше чем на 50 %, внутренних ссылок на 25 %; адрес пропал из
+  списка;
 - сведения: новый адрес, поломка исправилась.
+Таблицы прошлых версий без новых столбцов читаются: чего в них нет, то не
+сравнивается.
 Рядом с таблицей кладутся robots.txt (*.robots.json) и дрейф (*.drejf.tsv).
 
 Примеры:
@@ -45,12 +53,16 @@ POLYA = [
     "description", "description_dlina", "h1_shtuk", "h1", "canonical",
     "robots", "slov", "zamechaniya",
     "itog_kod", "robots_txt_yandex", "robots_txt_yandexadditional", "robots_txt_google",
+    "ssylok", "ceny", "formy",
 ]
 ROBOTS_POLYA = {"Яндекс": "robots_txt_yandex", "YandexAdditional": "robots_txt_yandexadditional",
                 "Google": "robots_txt_google"}
 NEPOLNYY_OBHOD = 0.10  # больше 10% страниц без ответа (5xx, 403, 429, ошибка): обход неполный
 TITLE_MAX = 70
 DESCRIPTION_MAX = 160
+DREJF_SLOV = 0.50    # слов в тексте больше или меньше на 50%: жёлтое
+DREJF_SSYLOK = 0.25  # внутренних ссылок больше или меньше на 25%: жёлтое
+CENA = re.compile(r"\d[\d\s\u00a0]*(?:[.,]\d+)?\s*(?:₽|руб\b|руб\.|р\.)", re.I)
 
 
 class Stranica(HTMLParser):
@@ -66,6 +78,9 @@ class Stranica(HTMLParser):
         self.canonical = ""
         self.h1 = []
         self.slov = 0
+        self.ssylki = []
+        self.formy = 0
+        self.tekst = []
         self._v_title = False
         self._v_h1 = False
         self._propusk = 0
@@ -82,6 +97,10 @@ class Stranica(HTMLParser):
             self.h1.append("")
         elif tag == "body":
             self._v_body = True
+        elif tag == "a" and a.get("href"):
+            self.ssylki.append(a["href"].strip())
+        elif tag == "form":
+            self.formy += 1
         elif tag == "meta":
             imya = a.get("name", "").lower()
             if imya == "description" and not self.description:
@@ -111,6 +130,7 @@ class Stranica(HTMLParser):
             self.h1[-1] += data
         if self._v_body:
             self.slov += len(re.findall(r"\w+", data))
+            self.tekst.append(data)
 
 
 def szhat(tekst):
@@ -127,6 +147,7 @@ def razobrat_html(html):
         pass
     h1 = [szhat(x) for x in p.h1]
     title = szhat(p.title)
+    tekst = szhat(" ".join(p.tekst))
     return {
         "title": title,
         "title_dlina": len(title),
@@ -137,7 +158,28 @@ def razobrat_html(html):
         "canonical": p.canonical,
         "robots": p.robots,
         "slov": p.slov,
+        "ceny": len(CENA.findall(tekst)),
+        "formy": p.formy,
+        "_tekst": tekst,      # для признаков приёмки (monitor_vnedreniya.py), в таблицу не идёт
+        "_ssylki": p.ssylki,  # сырые href, в таблицу не идёт
     }
+
+
+def vnutrennie_ssylki(ssylki, url):
+    """href страницы -> отсортированный список разных внутренних адресов (без #якоря)."""
+    hozyain = (urllib.parse.urlsplit(url).hostname or "").lower()
+    hozyain = hozyain[4:] if hozyain.startswith("www.") else hozyain
+    rez = set()
+    for href in ssylki or ():
+        if not href or href.startswith(("#", "mailto:", "tel:", "javascript:")):
+            continue
+        polnyy = urllib.parse.urljoin(url, href)
+        ch = urllib.parse.urlsplit(polnyy)
+        h = (ch.hostname or "").lower()
+        h = h[4:] if h.startswith("www.") else h
+        if ch.scheme in ("http", "https") and h == hozyain:
+            rez.add(urllib.parse.urlunsplit((ch.scheme, ch.netloc, ch.path or "/", ch.query, "")))
+    return sorted(rez)
 
 
 def normalizovat(url):
@@ -285,6 +327,8 @@ def proverit(url, timeout=20, max_redirektov=5, robots_kesh=None):
     tip = (zagolovki.get("Content-Type") or "").lower()
     if kod == 200 and ("html" in tip or not tip):
         stroka.update(razobrat_html(raskodirovat(telo, zagolovki)))
+        stroka["_ssylki"] = vnutrennie_ssylki(stroka.get("_ssylki"), tekushchiy)
+        stroka["ssylok"] = len(stroka["_ssylki"])
     if x_robots:
         stroka["robots"] = (stroka["robots"] + "; " if stroka["robots"] else "") + "x-robots-tag: " + x_robots
     if robots_kesh is not None:
@@ -380,6 +424,16 @@ def _kod(s):
     return str(s.get("itog_kod") or s.get("kod") or "")
 
 
+def _chislo(x):
+    """Число из ячейки таблицы; пусто (столбца не было) -> None, а не ноль."""
+    if x is None or str(x).strip() == "":
+        return None
+    try:
+        return float(x)
+    except (TypeError, ValueError):
+        return None
+
+
 def _canonical(s):
     c = (s.get("canonical") or "").strip()
     if not c:
@@ -432,10 +486,24 @@ def drejf(novye, starye):
                 dob(KRASNOE, url, "canonical", st.get("canonical"), s.get("canonical"))
             else:
                 dob(ZHELTOE, url, "canonical", st.get("canonical"), s.get("canonical"))
+        otvechaet = ks == "200" and kb == "200"
         for pole, imya in (("title", "title"), ("h1", "H1"), ("description", "description")):
             bylo, stalo = str(st.get(pole, "")), str(s.get(pole, ""))
             if bylo != stalo:
-                dob(ZHELTOE, url, imya, bylo, stalo)
+                if pole == "h1" and bylo and not stalo and otvechaet:
+                    dob(KRASNOE, url, "H1 пропал", bylo, stalo)
+                else:
+                    dob(ZHELTOE, url, imya, bylo, stalo)
+        if not otvechaet:
+            continue
+        for pole, imya, dolya in (("slov", "слов в тексте", DREJF_SLOV), ("ssylok", "внутренних ссылок", DREJF_SSYLOK)):
+            bylo, stalo = _chislo(st.get(pole)), _chislo(s.get(pole))
+            if bylo and stalo is not None and abs(stalo - bylo) > dolya * bylo:
+                dob(ZHELTOE, url, "%s %+.0f%%" % (imya, 100 * (stalo - bylo) / bylo), "%g" % bylo, "%g" % stalo)
+        for pole, imya in (("ceny", "цены пропали"), ("formy", "форма пропала")):
+            bylo, stalo = _chislo(st.get(pole)), _chislo(s.get(pole))
+            if bylo and stalo == 0:
+                dob(KRASNOE, url, imya, "%g" % bylo, "0")
     poryadok = {KRASNOE: 0, ZHELTOE: 1, SVEDENIYA: 2}
     izm.sort(key=lambda x: (poryadok[x["uroven"]], x["url"]))
     return izm

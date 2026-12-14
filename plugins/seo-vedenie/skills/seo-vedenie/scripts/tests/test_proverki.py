@@ -1,0 +1,374 @@
+"""Тесты гейтов и линтеров без сети: python -m unittest discover -s scripts/tests
+
+proverka_tz, proverka_teksta, lint_otcheta, alice_sov. Данные вымышленные.
+"""
+import io
+import json
+import shutil
+import sys
+import tempfile
+import unittest
+from contextlib import redirect_stdout
+from datetime import date, timedelta
+from pathlib import Path
+from unittest import mock
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+
+import alice_sov  # noqa: E402
+import lint_otcheta  # noqa: E402
+import proverka_teksta  # noqa: E402
+import proverka_tz  # noqa: E402
+
+
+def tiho(func, *args, **kwargs):
+    buf = io.StringIO()
+    with redirect_stdout(buf):
+        kod = func(*args, **kwargs)
+    return kod, buf.getvalue()
+
+
+class Papka(unittest.TestCase):
+    def setUp(self):
+        self.koren = Path(tempfile.mkdtemp())
+        self.seo = self.koren / "seo"
+        (self.seo / "razbory" / "2026-12-14").mkdir(parents=True)
+
+    def tearDown(self):
+        shutil.rmtree(self.koren, ignore_errors=True)
+
+
+class ProverkaTeksta(unittest.TestCase):
+    FAKTY = "uslugi:\n  konsultaciya: {cena: 1500, istochnik: прайс от 01.12.2026}\n  besplatno: первичная консультация бесплатно\n"
+
+    def urovni(self, tekst, rezhim="tz", fakty=None):
+        return [(n["uroven"], n["pravilo"]) for n in proverka_teksta.proverit_kuski([(1, tekst)], rezhim, fakty)]
+
+    def test_zakon(self):
+        u = self.urovni("Лучшая клиника города, гарантия результата, лечение без боли.")
+        self.assertEqual([x[0] for x in u if x[1].startswith("закон")], [proverka_teksta.BLOK] * 3)
+        u = self.urovni("Лучшая клиника города.", rezhim="sayt")
+        self.assertEqual(u[0][0], proverka_teksta.FLAG_YURISTU)
+
+    def test_podtverzhdeno_faktami(self):
+        u = self.urovni("Консультация бесплатно.", fakty=self.FAKTY)
+        self.assertEqual([x[0] for x in u], [proverka_teksta.MOZHNO])
+        u = self.urovni("Консультация бесплатно.", fakty="konsultaciya: 1500\n")
+        self.assertEqual([x[0] for x in u], [proverka_teksta.BLOK])
+
+    def test_chisla_iz_faktov(self):
+        self.assertEqual(self.urovni("Консультация от 1 500 ₽.", fakty=self.FAKTY), [])
+        u = self.urovni("Консультация от 2 000 ₽, стаж 15 лет.", fakty=self.FAKTY)
+        self.assertEqual(sum(1 for x in u if x[1].startswith("число")), 2)
+        u = self.urovni("Консультация от 2 000 ₽.")
+        self.assertEqual(u[0][0], proverka_teksta.FLAG)  # файла фактов нет: не сверено
+        self.assertEqual(self.urovni("Акция до 1 марта, данные на 2026 год.", fakty=self.FAKTY), [])
+
+    def test_plejsholdery_i_utochnit(self):
+        self.assertEqual(self.urovni("Цена [цена] в {город}")[0][0], proverka_teksta.BLOK)
+        self.assertEqual(self.urovni("Стаж [уточнить]")[0][0], proverka_teksta.BLOK)
+        self.assertEqual(self.urovni("Стаж [уточнить]", rezhim="chernovik"), [])
+
+    def test_meta(self):
+        n = proverka_teksta.proverit_meta("title", "⭐ Брекеты " + "очень " * 15, "tz", ["брекет", "город"])
+        pravila = " ".join(x["pravilo"] for x in n)
+        self.assertIn("длиннее 70", pravila)
+        self.assertIn("эмодзи", pravila)
+        self.assertIn("без маркера группы: город", pravila)
+
+
+ZHURNAL = """# Журнал
+
+### ПК-1 · группа «услуга» · цены
+Страницы пакета: /services/a/, /services/b/
+Контрольные страницы: /k1/, /k2/, /k3/
+Условие отката: клики пакета на треть ниже «до» при |z| ≥ 2
+Тип и срок: контент
+
+### П-1 · /services/a/ · цены
+Статус: в ТЗ с 2026-12-14
+Пакет: ПК-1
+Группа и поиск: «услуга», Яндекс
+Цифра «до»: 240 показов и 2 клика за 28 дней (Вебмастер)
+Признаки: текст «Цена от 1 500 ₽»; код 200
+
+### П-2 · /services/b/ · title
+Статус: в ТЗ с 2026-12-14
+Пакет: ПК-1
+Группа и поиск: «услуга», Яндекс
+Цифра «до»: 100 показов, 1 клик за 28 дней (Вебмастер)
+Признаки: title «Услуга в Городе: цены»
+
+### П-3 · /services/c/ · вопросы
+Статус: выложена
+Пакет: нет
+Группа и поиск: «другая услуга», Яндекс
+Выложено: 2026-12-01
+Робот увидел: 2026-12-05 Яндекс
+Тип и срок: контент
+Условие отката: страница выпала из индекса
+Контрольные страницы: /k4/, /k5/, /k6/
+
+### П-5 · /services/e/ · вопросы
+Статус: в ТЗ с 2026-12-14
+Пакет: нет
+Группа и поиск: «другая услуга», Яндекс
+Цифра «до»: 50 показов за 28 дней (Вебмастер)
+Тип и срок: контент
+Условие отката: страница выпала из индекса
+Контрольные страницы: /k7/, /k8/, /k9/
+"""
+
+TZ = """# ТЗ на правки сайта от 2026-12-14
+
+## Правка 1 (главная) · П-1 · /services/a/
+Что: блок цен под первым экраном.
+Было:
+> блока нет
+Должно стать:
+> Консультация от 1 500 ₽.
+Где: после блока «Об услуге».
+
+## Правка 2 · П-2 · /services/b/
+Что: новый title страницы.
+Должно стать:
+> title: Услуга в Городе: цены
+Где: в коде, title.
+
+## Правка 3 · П-5 · /services/e/
+Что: вопросы и ответы.
+Должно стать:
+> Лучшая клиника, лечение без боли. Противопоказания: острое воспаление.
+Признаки: текст «Вопросы»
+
+## Правка 4 · П-6 · /services/c/
+Что: canonical на основную страницу.
+Где: в head.
+Признаки: canonical /services/osnovnaya/
+Условие отката: страница выпала из индекса
+Контрольные страницы: /a/, /b/
+
+## Срочный ремонт (сверх правок, если есть)
+Что: вернуть форму записи на /k1/.
+Признаки: текст «Записаться»
+"""
+
+
+class ProverkaTz(Papka):
+    def zapusk(self, *dop, tz=TZ):
+        (self.seo / "zhurnal-pravok.md").write_text(ZHURNAL, encoding="utf-8")
+        put = self.seo / "razbory" / "2026-12-14" / "tz.md"
+        put.write_text(tz, encoding="utf-8")
+        kod, vyvod = tiho(proverka_tz.main, [str(put), "--json"] + list(dop))
+        dannye = json.loads(vyvod)
+        return kod, {r["punkt"].split(" · ")[1] if " · " in r["punkt"] else "ремонт":
+                     {g["geyt"]: (g["uroven"], g["dokaz"]) for g in r["geyty"]} for r in dannye["punkty"]}
+
+    def test_geyty(self):
+        fakty = self.seo / "fakty.yaml"
+        fakty.write_text("konsultaciya: 1500\n", encoding="utf-8")
+        top5 = self.seo / "top5.tsv"
+        top5.write_text("url\tposition\n/services/b/\t3.1\n", encoding="utf-8")
+        kod, g = self.zapusk("--top5", str(top5), "--fakty", str(fakty))
+        self.assertEqual(kod, 3)
+        p1 = g["П-1"]
+        self.assertTrue(all(u in (proverka_tz.PROHODIT, proverka_tz.NE_PRIMENIMO) for u, _ in p1.values()), p1)
+        self.assertEqual(p1["контрольные страницы"], (proverka_tz.PROHODIT, "3 адресов"))  # из карточки ПК-1
+        self.assertEqual(g["П-2"]["топ-5"][0], proverka_tz.NE_PROHODIT)  # title на странице топ-5
+        self.assertEqual(g["П-2"]["окна"][0], proverka_tz.PROHODIT)  # тот же пакет: не пересечение
+        p5 = g["П-5"]
+        self.assertEqual(p5["текст"][0], proverka_tz.NE_PROHODIT)
+        self.assertEqual(p5["вычитал врач"][0], proverka_tz.FLAG)
+        self.assertEqual(p5["окна"][0], proverka_tz.NE_PROHODIT)  # группа «другая услуга» в открытом окне П-3
+        self.assertIn("П-3", p5["окна"][1])
+        p6 = g["П-6"]
+        self.assertEqual(p6["правка в журнале"][0], proverka_tz.NE_PROHODIT)
+        self.assertEqual(p6["директивы"][0], proverka_tz.NE_PROHODIT)
+        self.assertEqual(p6["контрольные страницы"][0], proverka_tz.FLAG)  # 2 адреса из 3
+        self.assertIn("П-3 на замере до 2027-01-02", p6["окна"][1])
+        rem = g["ремонт"]
+        self.assertEqual(rem["условие отката"][0], proverka_tz.NE_PRIMENIMO)
+        self.assertEqual(rem["правка в журнале"][0], proverka_tz.FLAG)
+
+    def test_bez_top5_flag_i_direktiva_s_otmetkoy(self):
+        tz = ("# ТЗ\n\n## Правка 1 · П-1 · /services/a/\nЧто: noindex на страницу печати.\nГде: meta robots.\n"
+              "Признаки: код 200\nСправка: https://yandex.ru/support/webmaster/ (раздел о noindex)\n"
+              "Прогон: эталонные страницы, ни одна не задета\nОтметка человека: руководитель, 2026-12-14\n")
+        kod, g = self.zapusk(tz=tz)
+        self.assertEqual(g["П-1"]["директивы"][0], proverka_tz.PROHODIT)
+        self.assertEqual(g["П-1"]["топ-5"][0], proverka_tz.FLAG)
+        self.assertEqual(kod, 0)
+
+    def test_net_priznakov(self):
+        tz = "# ТЗ\n\n## Правка 1 · П-5 · /services/e/\nЧто: вопросы.\nКак проверить: на странице есть вопросы.\n"
+        kod, g = self.zapusk(tz=tz)
+        self.assertEqual(g["П-5"]["признаки приёмки"][0], proverka_tz.NE_PROHODIT)
+        self.assertIn("Как проверить", g["П-5"]["признаки приёмки"][1])
+        self.assertEqual(kod, 3)
+
+
+OTCHET = """# SEO, клиника-пример: разбор 2026-12-14
+Период: 13.11–10.12 (28 дней) против 16.10–12.11.
+Версия скилла 2.0.0, этап: ведение. Цифры: API на машине.
+
+## Как поднять позиции
+4 правки в списке, в работу взято 2 (пакет ПК-1), ожидаемый прирост 6–10 кликов в месяц.
+
+| № | Страница | Прогноз, кликов в месяц (сила) |
+|---|---|---|
+| 1 | /a/ | +6–10 (грубо) |
+
+## Главное
+Небрендовые клики 300 → 400, рост за коридором шума. Спрос на группу 1 200 в месяц по Вордстату.
+
+## Цель клиники
+Цель из профиля.
+
+## Что прочитано
+Вебмастер целиком; Метрика: раздел metrika-poisk не загружен.
+
+## Проверки
+Пройдены О-02, О-06, О-07; не применимы О-25.
+
+## Как улучшить скилл
+Нового для скилла нет, потому что разбор без новых данных.
+"""
+
+
+class LintOtcheta(Papka):
+    def nahodki(self, tekst, dannye=None, manifest=None):
+        put = self.seo / "razbory" / "2026-12-14" / "otchet.md"
+        return [(n["uroven"], n["oshibka"], n["pravilo"]) for n in lint_otcheta.proverit(tekst, put, dannye, manifest)]
+
+    def test_chistyy_otchet(self):
+        self.assertEqual([n for n in self.nahodki(OTCHET) if n[0] == lint_otcheta.NARUSHENIE], [])
+
+    def test_narusheniya(self):
+        plohoy = OTCHET.replace("16.10–12.11", "15.10–13.11") \
+            .replace("6–10 кликов", "40 кликов") \
+            .replace("300 → 400, рост за коридором шума", "120 → 150, выросли") \
+            .replace("по Вордстату", "") \
+            .replace("Пройдены О-02, О-06, О-07; не применимы О-25.", "Всё пройдено.") \
+            + "\nРост дала микроразметка. Гарантируем позиции. Доля в Алисе 0 %.\n"
+        oshibki = {n[1] for n in self.nahodki(plohoy) if n[0] == lint_otcheta.NARUSHENIE}
+        self.assertTrue({"О-06", "О-02", "О-22", "О-26", "О-07"} <= oshibki, oshibki)
+        pravila = " ".join(n[2] for n in self.nahodki(plohoy))
+        self.assertIn("периоды разной длины: 28 и 30 дней", pravila)
+        self.assertIn("120 → 150", pravila)
+        self.assertIn("обещание «Гарантируем»", pravila)
+
+    def test_ne_rost_esli_skazano_shum(self):
+        t = OTCHET.replace("300 → 400, рост за коридором шума", "120 → 150: не отличить от шума")
+        self.assertEqual([n for n in self.nahodki(t) if n[0] == lint_otcheta.NARUSHENIE], [])
+
+    def test_razdely(self):
+        t = OTCHET.replace("## Проверки", "## Прочее").replace("## Цель клиники", "## Цели")
+        pravila = [n[2] for n in self.nahodki(t) if n[0] == lint_otcheta.NARUSHENIE]
+        self.assertIn("нет раздела «Цель клиники»", pravila)
+        self.assertTrue(any(p.startswith("нет раздела «Проверки»") for p in pravila))
+        t = OTCHET.replace("Период: 13.11–10.12 (28 дней) против 16.10–12.11.\n", "")
+        self.assertTrue(any("Период:" in n[2] for n in self.nahodki(t)))
+
+    def test_tablica_prognoz_i_shum(self):
+        t = OTCHET.replace("| 1 | /a/ | +6–10 (грубо) |", "| 1 | /a/ | +15 |") + (
+            "\n| Показатель | Было | Стало | Изменение | Шум или сигнал |\n|---|---|---|---|---|\n"
+            "| Клики | 120 → 150 | | +30 | сигнал |\n")
+        pravila = " ".join(n[2] for n in self.nahodki(t) if n[0] == lint_otcheta.NARUSHENIE)
+        self.assertIn("прогноз в таблице одной цифрой «+15»", pravila)
+        self.assertIn("«сигнал» при 120 → 150", pravila)
+
+    def test_chisla_i_manifest(self):
+        dannye = {"300", "400"}
+        n = self.nahodki(OTCHET.replace("300 → 400", "300 → 450"), dannye=dannye)
+        self.assertTrue(any(x[0] == lint_otcheta.FLAG and "не найдено в выгрузках" in x[2] for x in n), n)
+        manifest = {"razdely": [{"razdel": "metrika-poisk", "status": "ne_zagruzheny", "status_tekst": "не загружены"}]}
+        self.assertEqual([x for x in self.nahodki(OTCHET, manifest=manifest) if x[1] == "О-07"], [])
+        tikho = OTCHET.replace("Метрика: раздел metrika-poisk не загружен.", "Метрика прочитана.")
+        self.assertTrue(any(x[0] == lint_otcheta.NARUSHENIE and x[1] == "О-07"
+                            for x in self.nahodki(tikho, manifest=manifest)))
+
+    def test_cli(self):
+        put = self.seo / "razbory" / "2026-12-14" / "otchet.md"
+        put.write_text(OTCHET, encoding="utf-8")
+        kod, vyvod = tiho(lint_otcheta.main, [str(put), "--bez-sverki"])
+        self.assertEqual(kod, 0, vyvod)
+        put.write_text(OTCHET.replace("6–10 кликов", "40 кликов"), encoding="utf-8")
+        kod, vyvod = tiho(lint_otcheta.main, [str(put), "--bez-sverki"])
+        self.assertEqual(kod, 3, vyvod)
+
+
+def html_alice(doli, nachalo=date(2026, 9, 21), alert=None):
+    sov = []
+    d = nachalo
+    for x in doli:
+        sov.append({"dateFrom": d.isoformat(), "dateTo": (d + timedelta(days=6)).isoformat(), "sharePercent": x})
+        d += timedelta(days=7)
+    init = {"userIsAuth": True, "alice": {"sov": sov, "alertType": alert,
+                                          "queries": {"GENERAL": [{"url": "https://drugoy.example/"}],
+                                                      "EXAMPLES": {"hasOwnExamples": [], "noOwnExamples": []}}}}
+    return "<html><script>window._initData = %s;</script></html>" % json.dumps(init)
+
+
+class AliceSov(Papka):
+    def zapusk(self, imya, tekst, snyato, *dop):
+        put = self.koren / imya
+        put.write_text(tekst, encoding="utf-8")
+        return tiho(alice_sov.main, [str(put), "--baza", str(self.koren), "--sposob", "страница сохранена браузером",
+                                     "--snyato", snyato, "--json"] + list(dop))
+
+    def test_sdvig_dva_razbora_podryad(self):
+        kod, vyvod = self.zapusk("a.html", html_alice([0.10] * 7 + [0.20] * 5), "2026-12-14")
+        self.assertEqual(kod, 0)
+        itog = json.loads(vyvod)["itog"]
+        self.assertAlmostEqual(itog["srednee_4"], 0.20)
+        self.assertAlmostEqual(itog["sdvig_pp"], 7.5)
+        self.assertAlmostEqual(itog["sdvig_pp_proshlyy"], 7.5)
+        self.assertTrue(itog["vyvod"].startswith("сдвиг вверх"))
+        papka = self.seo / "dannye" / "alice"
+        self.assertTrue((papka / "2026-12-14.json").exists())
+        self.assertNotIn("<html", (papka / "2026-12-14.json").read_text(encoding="utf-8"))
+        manifest = json.loads((papka / "manifest.json").read_text(encoding="utf-8"))
+        self.assertEqual(manifest["razdely"][0]["status"], "ok")
+
+    def test_odna_nedelya_ne_vyvod(self):
+        kod, vyvod = self.zapusk("a.html", html_alice([0.19, 0.49, 0.19, 0.45, 0.20, 0.47, 0.21, 0.44, 0.18, 0.48]),
+                                 "2026-12-14")
+        self.assertTrue(json.loads(vyvod)["itog"]["vyvod"].startswith("сдвиг не подтверждён"))
+
+    def test_nedostatochno_dannyh_ne_nol(self):
+        kod, vyvod = self.zapusk("a.html", html_alice([None, None], alert="NOT_ENOUGH_DATA"), "2026-12-14")
+        self.assertEqual(kod, 3)
+        itog = json.loads(vyvod)["itog"]
+        self.assertEqual(itog["s_dolej"], 0)
+        self.assertIn("не снято", itog["vyvod"])
+        stroki = (self.seo / "dannye" / "alice" / "sov-istoriya.tsv").read_text(encoding="utf-8").splitlines()
+        self.assertIn("\t\tнедостаточно данных\t", stroki[1])  # пустая доля, а не 0
+        manifest = json.loads((self.seo / "dannye" / "alice" / "manifest.json").read_text(encoding="utf-8"))
+        self.assertEqual(manifest["razdely"][0]["status"], "pusto")
+
+    def test_istoriya_propuski_i_pereschet(self):
+        self.zapusk("a.html", html_alice([0.10, 0.12]), "2026-10-05")
+        tsv = "date_from\tdate_to\tshare\tshare_pct\n2026-09-28\t2026-10-04\t0.1500\t15.00%\n" \
+              "2026-10-19\t2026-10-25\t0.1100\t11.00%\n"
+        kod, vyvod = self.zapusk("sov.tsv", tsv, "2026-10-26")
+        d = json.loads(vyvod)
+        self.assertEqual([n["status"] for n in d["nedeli"]], ["ок", "ок", "не снято", "не снято", "ок"])
+        self.assertEqual(d["itog"]["peresschet"], [["2026-09-28", 0.12, 0.15]])
+        stroki = (self.seo / "dannye" / "alice" / "sov-istoriya.tsv").read_text(encoding="utf-8")
+        self.assertIn("0.1200 (снято 2026-10-05)", stroki)
+
+    def test_csv_v_procentah(self):
+        tochki = alice_sov.iz_tablicy("Неделя;Доля, %\n01.12.2026;12,5\n08.12.2026;7\n")
+        self.assertEqual([round(t["share"], 3) for t in tochki], [0.125, 0.07])
+        self.assertEqual(tochki[0]["date_to"], date(2026, 12, 7))
+
+    def test_sposob_obyazatelen(self):
+        put = self.koren / "a.html"
+        put.write_text(html_alice([0.1]), encoding="utf-8")
+        with self.assertRaises(SystemExit):
+            with redirect_stdout(io.StringIO()), mock.patch("sys.stderr", io.StringIO()):
+                alice_sov.main([str(put), "--baza", str(self.koren)])
+
+
+if __name__ == "__main__":
+    unittest.main()

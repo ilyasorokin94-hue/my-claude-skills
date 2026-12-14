@@ -1,0 +1,590 @@
+"""Тесты ежедневного слоя без сети: python -m unittest discover -s scripts/tests
+
+lib/tablicy, lib/priznaki, lib/zhurnal, lib/tz, дрейф sverka_stranic,
+monitor_vnedreniya (сайт подменён), robot_uvidel, zamer_paketa, storozh.
+Все данные вымышленные.
+"""
+import io
+import json
+import os
+import shutil
+import sys
+import tempfile
+import unittest
+from contextlib import redirect_stdout
+from datetime import date, timedelta
+from pathlib import Path
+from unittest import mock
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+
+import monitor_vnedreniya  # noqa: E402
+import robot_uvidel  # noqa: E402
+import sroki_zamerov  # noqa: E402
+import storozh  # noqa: E402
+import sverka_stranic  # noqa: E402
+import zamer_paketa  # noqa: E402
+from lib import priznaki as pr  # noqa: E402
+from lib import tablicy  # noqa: E402
+from lib import tz as tz_lib  # noqa: E402
+from lib import zhurnal  # noqa: E402
+
+SAYT = "https://example.ru"
+
+
+def tiho(func, *args, **kwargs):
+    buf = io.StringIO()
+    with redirect_stdout(buf):
+        kod = func(*args, **kwargs)
+    return kod, buf.getvalue()
+
+
+class Baza(unittest.TestCase):
+    """Временная база клиники: <koren>/seo/…"""
+
+    def setUp(self):
+        self.koren = Path(tempfile.mkdtemp())
+        self.seo = self.koren / "seo"
+        self.seo.mkdir()
+        (self.seo / "profil.md").write_text("# Профиль\n- Домен и главное зеркало: %s\n" % SAYT, encoding="utf-8")
+
+    def tearDown(self):
+        shutil.rmtree(self.koren, ignore_errors=True)
+
+    def zhurnal(self, tekst):
+        put = self.seo / "zhurnal-pravok.md"
+        put.write_text(tekst, encoding="utf-8")
+        return put
+
+    def prochitat(self):
+        return (self.seo / "zhurnal-pravok.md").read_text(encoding="utf-8")
+
+
+class Tablicy(unittest.TestCase):
+    def test_klyuch_adresa(self):
+        self.assertEqual(tablicy.klyuch_adresa("https://Example.ru/Services/A/"), "/services/a")
+        self.assertEqual(tablicy.klyuch_adresa("/services/a"), "/services/a")
+        self.assertEqual(tablicy.klyuch_adresa("example.ru/services/a/"), "/services/a")
+        self.assertEqual(tablicy.klyuch_adresa("https://example.ru/"), "/")
+        self.assertEqual(tablicy.klyuch_adresa(""), "")
+
+    def test_polnyy_adres(self):
+        self.assertEqual(tablicy.polnyy_adres("/a/", "example.ru"), "https://example.ru/a/")
+        self.assertEqual(tablicy.polnyy_adres("https://x.ru/b/", SAYT), "https://x.ru/b/")
+
+    def test_top5_po_pozicii_i_spiskom(self):
+        papka = Path(tempfile.mkdtemp())
+        try:
+            (papka / "stranicy.tsv").write_text("url\tposition\n/a/\t3.4\n/b/\t7.2\n/c/\t5\n", encoding="utf-8")
+            self.assertEqual(tablicy.top5(papka / "stranicy.tsv"), {"/a", "/c"})
+            (papka / "spisok.txt").write_text("# топ-5\nhttps://example.ru/d/\n", encoding="utf-8")
+            self.assertEqual(tablicy.top5(papka / "spisok.txt"), {"/d"})
+        finally:
+            shutil.rmtree(papka)
+
+
+class Priznaki(unittest.TestCase):
+    STRANICA = {"kod": 200, "itog_kod": 200, "title": "Брекеты в Городе: цена", "h1": "Брекеты",
+                "canonical": "https://example.ru/brekety/",
+                "_tekst": "Что входит в цену. Консультация ортодонта.", "_ssylki": ["https://example.ru/ceny/"]}
+
+    def test_razbor(self):
+        sp, osh = pr.razobrat("title «Брекеты в Городе: цена»; h1 содержит «Брекеты»; текст «Что входит; в цену»; "
+                              "нет «Акция до»; ссылка /ceny/; canonical /brekety/; код 200")
+        self.assertEqual(osh, [])
+        self.assertEqual([p["vid"] for p in sp], ["title", "h1", "tekst", "net", "ssylka", "canonical", "kod"])
+        self.assertEqual(sp[1]["rezhim"], "soderzhit")
+        self.assertEqual(sp[2]["znachenie"], "Что входит; в цену")  # «;» в кавычках не делит
+        self.assertEqual(pr.ozhidaemyy_title(sp), "Брекеты в Городе: цена")
+
+    def test_neponyatnoe(self):
+        sp, osh = pr.razobrat("title «А»; что-то словами")
+        self.assertEqual(len(sp), 1)
+        self.assertEqual(osh, ["что-то словами"])
+
+    def test_proverka(self):
+        sp, _ = pr.razobrat("title «брекеты в  городе: цена»; текст «Что входит»; нет «Акция»; ссылка /ceny/; код 200")
+        itogi = pr.proverit(sp, self.STRANICA)
+        self.assertTrue(all(x["ok"] is True for x in itogi), itogi)
+        sp, _ = pr.razobrat("текст «Рассрочка»")
+        self.assertIs(pr.proverit(sp, self.STRANICA)[0]["ok"], False)
+
+    def test_neizvestno_ne_net(self):
+        sp, _ = pr.razobrat("title «А»; текст «Б»; код 200")
+        itogi = pr.proverit(sp, {"kod": 503, "itog_kod": 503})
+        self.assertEqual([x["ok"] for x in itogi], [None, None, False])
+        itogi = pr.proverit(sp[1:2], {"kod": 200, "itog_kod": 200, "title": "А"})
+        self.assertIsNone(itogi[0]["ok"])  # текст не снят: неизвестно
+
+
+class Zhurnal(unittest.TestCase):
+    TEKST = ("# Журнал\n\n```\n### П-1 · /primer/ · пример в рамке\nВыложено:\n```\n\n"
+             "### П-1 · /a/ · цены\nСтатус: в ТЗ с 2026-12-01\nВыложено:\nIndexNow:\nРобот увидел: 2026-12-05 Яндекс\n\n"
+             "### П-2 · /b/ · вопросы\nСтатус: в ТЗ с 2026-12-01\n")
+
+    def test_esli_pusto_i_ramka(self):
+        t, chto = zhurnal.zapisat_pole(self.TEKST, "П-1", "Выложено", "2026-12-10")
+        self.assertIn("### П-1 · /a/ · цены\nСтатус: в ТЗ с 2026-12-01\nВыложено: 2026-12-10\n", t)
+        self.assertIn("```\n### П-1 · /primer/ · пример в рамке\nВыложено:\n```", t)  # пример не тронут
+        t2, chto = zhurnal.zapisat_pole(t, "П-1", "Выложено", "2026-12-11")
+        self.assertEqual(t2, t)
+        self.assertIn("не трогаю", chto)
+
+    def test_dopisat_i_novoe_pole(self):
+        t, _ = zhurnal.zapisat_pole(self.TEKST, "П-1", "Робот увидел", "2026-12-08 Google", "dopisat")
+        self.assertIn("Робот увидел: 2026-12-05 Яндекс; 2026-12-08 Google", t)
+        t, _ = zhurnal.zapisat_pole(t, "П-2", "Выложено", "не позже 2026-12-14", "esli_pusto", ("Статус",))
+        self.assertTrue(t.endswith("### П-2 · /b/ · вопросы\nСтатус: в ТЗ с 2026-12-01\nВыложено: не позже 2026-12-14\n"))
+        t, chto = zhurnal.zapisat_pole(t, "П-9", "Выложено", "x")
+        self.assertIn("блока нет", chto)
+
+    def test_perevody_strok_windows(self):
+        papka = Path(tempfile.mkdtemp())
+        try:
+            put = papka / "zhurnal-pravok.md"
+            with open(put, "w", encoding="utf-8", newline="") as f:
+                f.write(self.TEKST.replace("\n", "\r\n"))
+            zhurnal.zapisat_fayl(put, [("П-2", "Статус", "выложена", "zamenit", ())])
+            with open(put, encoding="utf-8", newline="") as f:
+                t = f.read()
+            self.assertIn("Статус: выложена\r\n", t)
+            self.assertNotIn("\r\r", t)
+            self.assertEqual(t.count("\r\n"), t.count("\n"))
+        finally:
+            shutil.rmtree(papka)
+
+
+class Tz(unittest.TestCase):
+    TZ = ("# ТЗ\n\n## Правка 1 (главная) · П-12 · /services/a/\nЧто: блок цен.\nБыло:\n> блока нет\n"
+          "Должно стать:\n> Цена от 1 500 ₽\n> Рассрочка\nПризнаки: текст «Цена от 1 500 ₽»\n"
+          "Отметка проекта: выложено 2026-12-10, как в ТЗ\n\n## Срочный ремонт\nЧто: вернуть форму.\n\n"
+          "## После выкладки: IndexNow\n- https://example.ru/services/a/\n")
+
+    def test_razbor(self):
+        punkty = tz_lib.razobrat(self.TZ)
+        self.assertEqual([p["vid"] for p in punkty], ["pravka", "remont", "indexnow"])
+        p = punkty[0]
+        self.assertEqual((p["pravka"], p["adres"], p["nomer_v_tz"]), ("П-12", "/services/a/", 1))
+        self.assertEqual(p["polya"]["Должно стать"], "Цена от 1 500 ₽\nРассрочка")
+        self.assertEqual(p["polya"]["Было"], "блока нет")
+        self.assertIs(tz_lib.najti(punkty, nomer_v_tz=1), p)
+
+    def test_punkt_po_ssylke(self):
+        papka = Path(tempfile.mkdtemp())
+        try:
+            (papka / "razbory" / "2026-12-01").mkdir(parents=True)
+            (papka / "razbory" / "2026-12-01" / "tz.md").write_text(self.TZ, encoding="utf-8")
+            punkt, put = tz_lib.punkt_po_ssylke("razbory/2026-12-01/tz.md, правка 1 (главная)", papka, "П-99")
+            self.assertEqual(punkt["pravka"], "П-12")
+            self.assertTrue(put.exists())
+        finally:
+            shutil.rmtree(papka)
+
+
+def stranica(url, title, h1="Заголовок", tekst="слово " * 200, kod=200, ceny=1, formy=1, ssylok=20):
+    s = dict.fromkeys(sverka_stranic.POLYA, "")
+    s.update({"url": url, "kod": kod, "itog_kod": kod, "itog_url": url, "title": title, "h1": h1,
+              "h1_shtuk": 1 if h1 else 0, "description": "Описание", "canonical": url, "robots": "",
+              "slov": len(tekst.split()), "ssylok": ssylok, "ceny": ceny, "formy": formy,
+              "_tekst": tekst, "_ssylki": ["%s/ceny/" % SAYT]})
+    return s
+
+
+class Drejf(unittest.TestCase):
+    def izm(self, staraya, novaya):
+        st = {k: str(v) for k, v in staraya.items() if not k.startswith("_")}
+        return {(x["uroven"], x["pole"].split(" ")[0] if x["pole"].startswith(("слов", "внутр")) else x["pole"])
+                for x in sverka_stranic.drejf([novaya], {st["url"]: st})}
+
+    def test_krasnoe_novoe(self):
+        u = SAYT + "/a/"
+        self.assertIn((sverka_stranic.KRASNOE, "H1 пропал"), self.izm(stranica(u, "Т"), stranica(u, "Т", h1="")))
+        self.assertIn((sverka_stranic.KRASNOE, "цены пропали"), self.izm(stranica(u, "Т"), stranica(u, "Т", ceny=0)))
+        self.assertIn((sverka_stranic.KRASNOE, "форма пропала"), self.izm(stranica(u, "Т"), stranica(u, "Т", formy=0)))
+
+    def test_zheltoe_slova_i_ssylki(self):
+        u = SAYT + "/a/"
+        izm = self.izm(stranica(u, "Т"), stranica(u, "Т", tekst="слово " * 80, ssylok=10))
+        self.assertIn((sverka_stranic.ZHELTOE, "слов"), izm)
+        self.assertIn((sverka_stranic.ZHELTOE, "внутренних"), izm)
+        self.assertEqual(self.izm(stranica(u, "Т"), stranica(u, "Т", tekst="слово " * 150, ssylok=16)), set())
+
+    def test_stranica_ne_otvechaet_ne_daet_lozhnyh_propazh(self):
+        u = SAYT + "/a/"
+        izm = self.izm(stranica(u, "Т"), stranica(u, "", h1="", tekst="", kod=503, ceny=0, formy=0))
+        self.assertIn((sverka_stranic.KRASNOE, "код ответа"), izm)
+        self.assertNotIn((sverka_stranic.KRASNOE, "цены пропали"), izm)
+        self.assertNotIn((sverka_stranic.KRASNOE, "H1 пропал"), izm)
+
+    def test_razbor_cen_form_ssylok(self):
+        s = sverka_stranic.razobrat_html(
+            '<html><body><h1>Услуга</h1><p>Приём от 1 500 ₽, снимок 900 руб.</p><form></form>'
+            '<a href="/ceny/">Цены</a><a href="https://www.example.ru/a/">А</a><a href="tel:+70000000000">т</a>'
+            '<a href="https://drugoy.example/">чужой</a></body></html>')
+        self.assertEqual((s["ceny"], s["formy"]), (2, 1))
+        self.assertEqual(sverka_stranic.vnutrennie_ssylki(s["_ssylki"], SAYT + "/a/"),
+                         [SAYT + "/ceny/", "https://www.example.ru/a/"])
+
+
+ZHURNAL_MONITORA = """# Журнал
+
+### ПК-1 · группа «услуга» · цены
+Страницы пакета: /services/c/
+Контрольные страницы: /k1/, /k2/, /k3/
+Условие отката: клики пакета на треть ниже «до» при |z| ≥ 2
+Тип и срок: контент
+
+### П-1 · /services/a/ · новый title и цены
+Статус: в ТЗ с 2026-12-01
+Пакет: нет
+Группа и поиск: «услуга а», Яндекс
+Признаки: title «Новый заголовок»; текст «Цена от 1 500 ₽»; код 200
+Выложено:
+IndexNow:
+
+### П-2 · /services/b/ · вопросы
+Статус: в ТЗ с 2026-12-01
+Пакет: нет
+Группа и поиск: «услуга б», Яндекс
+Выложено:
+
+### П-3 · /services/c/ · цены
+Статус: выложена
+Пакет: ПК-1
+Группа и поиск: «услуга», Яндекс
+Выложено: 2026-12-01
+Робот увидел: 2026-12-03 Яндекс
+"""
+
+
+class Monitor(Baza):
+    def sayt(self, den):
+        """Вымышленный сайт: 13.12 «до», 14.12 правка П-1 выложена, контрольная /k1/ сменила title, у /services/c/ пропал H1."""
+        def proverit(url, timeout=20, robots_kesh=None):
+            k = tablicy.klyuch_adresa(url)
+            if den == 1:
+                return stranica(url, "Старый " + k)
+            if k == "/services/a":
+                return stranica(url, "Новый заголовок", tekst="Цена от 1 500 ₽. " + "слово " * 200)
+            if k == "/k1":
+                return stranica(url, "Другой title")
+            if k == "/services/c":
+                return stranica(url, "Старый " + k, h1="")
+            return stranica(url, "Старый " + k)
+        return proverit
+
+    def test_vylozheno_drejf_i_incidenty(self):
+        self.zhurnal(ZHURNAL_MONITORA)
+        argv = ["--baza", str(self.koren), "--bez-robots", "--delay", "0"]
+        kod, vyvod = tiho(monitor_vnedreniya.main, argv + ["--segodnya", "2026-12-13"], proverit=self.sayt(1))
+        self.assertEqual(kod, 0, vyvod)
+        self.assertIn("прошлого снимка нет", vyvod)
+        kod, vyvod = tiho(monitor_vnedreniya.main, argv + ["--segodnya", "2026-12-14", "--zapisat"], proverit=self.sayt(2))
+        self.assertEqual(kod, 3, vyvod)
+        papka = self.seo / "dannye" / "monitor"
+        svodka = json.loads((papka / "2026-12-14.json").read_text(encoding="utf-8"))
+        self.assertTrue(svodka["trevoga"])
+        self.assertEqual([z["nomer"] for z in svodka["vylozheno"]], ["П-1"])
+        self.assertEqual([z["nomer"] for z in svodka["bez_priznakov"]], ["П-2"])
+        drejf = (papka / "2026-12-14.drejf.tsv").read_text(encoding="utf-8")
+        self.assertRegex(drejf, r"инцидент\t%s/k1/\ttitle.*контрольная страница ПК-1" % SAYT)
+        self.assertRegex(drejf, r"красное\t%s/services/c/\tH1 пропал" % SAYT)
+        self.assertRegex(drejf, r"сведения\t%s/services/a/\ttitle.*по ТЗ: П-1" % SAYT)
+        t = self.prochitat()
+        self.assertIn("Выложено: не позже 2026-12-14 (monitor_vnedreniya.py: признаки совпали)\n"
+                      "Кто поставил «Выложено»: monitor_vnedreniya.py 2026-12-14\nIndexNow:", t)
+        self.assertIn("### П-1 · /services/a/ · новый title и цены\nСтатус: выложена\n", t)
+        self.assertIn("### П-2 · /services/b/ · вопросы\nСтатус: в ТЗ с 2026-12-01\n", t)
+        s = sroki_zamerov.sostoyanie(sroki_zamerov.razobrat(t)[0], date(2026, 12, 14))
+        self.assertEqual(s["vylozheno"], date(2026, 12, 14))
+
+    def test_otmetka_proekta_daet_datu(self):
+        self.assertEqual(monitor_vnedreniya.znachenie_vylozheno("выложено 2026-12-10, как в ТЗ", date(2026, 12, 14)),
+                         "2026-12-10 (отметка проекта, признаки совпали при сверке)")
+        self.assertTrue(monitor_vnedreniya.znachenie_vylozheno("выложено 2026-12-20", date(2026, 12, 14))
+                        .startswith("не позже 2026-12-14"))
+
+    def test_priznaki_iz_tz(self):
+        (self.seo / "razbory" / "2026-12-01").mkdir(parents=True)
+        (self.seo / "razbory" / "2026-12-01" / "tz.md").write_text(
+            "## Правка 1 · П-2 · /services/b/\nПризнаки: текст «Вопросы и ответы»\nОтметка проекта: выложено 2026-12-09\n",
+            encoding="utf-8")
+        p = sroki_zamerov.razobrat("### П-2 · /services/b/ · вопросы\nТЗ: razbory/2026-12-01/tz.md, правка 1\n")[0]
+        self.assertEqual(monitor_vnedreniya.priznaki_pravki(p, self.seo),
+                         ("текст «Вопросы и ответы»", "ТЗ", "выложено 2026-12-09"))
+
+
+ZHURNAL_ROBOTA = """# Журнал
+
+### П-1 · /services/a/ · новый title
+Статус: выложена
+Группа и поиск: «услуга а», Яндекс
+Признаки: title «Новый заголовок страницы услуги»
+Выложено: 2026-12-01
+Переобход: 2026-12-01, заявка принята
+Робот увидел:
+
+### П-2 · /services/b/ · вопросы
+Статус: выложена
+Группа и поиск: «услуга б», Яндекс
+Выложено: 2026-11-20
+Робот увидел:
+
+### П-3 · /services/c/ · цены
+Статус: выложена
+Группа и поиск: «услуга в», Яндекс и Google
+Признаки: текст «Цена от 1 500 ₽»
+Выложено: 2026-12-02
+Робот увидел:
+"""
+
+
+class RobotUvidel(Baza):
+    def test_title_v_poiske_i_zveno2(self):
+        self.zhurnal(ZHURNAL_ROBOTA)
+        insearch = self.seo / "insearch.tsv"
+        insearch.write_text("url\ttitle\tlast_access\n"
+                            "%s/services/a/\tНовый заголовок страницы услуги\t2026-12-05\n"
+                            "%s/services/b/\tВопросы\t2026-11-10\n" % (SAYT, SAYT), encoding="utf-8")
+        gsc = self.seo / "gsc.tsv"
+        gsc.write_text("url\tverdict\tcoverageState\tlastCrawlTime\n"
+                       "%s/services/c/\tPASS\tSubmitted and indexed\t2026-12-06T10:00:00Z\n" % SAYT, encoding="utf-8")
+        kod, vyvod = tiho(robot_uvidel.main, ["--baza", str(self.koren), "--vebmaster", str(insearch), "--gsc", str(gsc),
+                                              "--segodnya", "2026-12-14", "--zapisat"])
+        self.assertEqual(kod, 3, vyvod)  # П-2: 24 дня без робота, звено 2
+        self.assertIn("звено 2", vyvod)
+        t = self.prochitat()
+        self.assertIn("Робот увидел: 2026-12-05 Яндекс (robot_uvidel.py: title в поиске совпал", t)
+        self.assertIn("2026-12-06 Google (robot_uvidel.py: проверка адреса Search Console", t)
+        pravki = sroki_zamerov.razobrat(t)
+        s1 = sroki_zamerov.sostoyanie(pravki[0], date(2026, 12, 14))
+        self.assertEqual(s1["robot"], {"Яндекс": date(2026, 12, 5)})
+        self.assertEqual(s1["robot_otkloneno"], [])
+        s3 = sroki_zamerov.sostoyanie(pravki[2], date(2026, 12, 14))
+        self.assertEqual(s3["robot"], {"Яндекс": None, "Google": date(2026, 12, 6)})
+
+    def test_staraya_versiya_i_obhod(self):
+        vyl = date(2026, 12, 1)
+        svid = [{"data": date(2026, 12, 4), "vid": "poisk", "title": "Старый заголовок", "istochnik": "страницы в поиске"},
+                {"data": date(2026, 12, 3), "vid": "obhod", "title": None, "kod": "200", "istochnik": "обход"}]
+        r = robot_uvidel.reshit_yandex(vyl, "Новый заголовок страницы", svid)
+        self.assertEqual(r["status"], robot_uvidel.STARAYA)
+        r = robot_uvidel.reshit_yandex(vyl, None, svid[1:])
+        self.assertEqual((r["status"], r["data"]), (robot_uvidel.UVIDEL, date(2026, 12, 3)))
+        r = robot_uvidel.reshit_yandex(vyl, None, [dict(svid[1], kod="404")])
+        self.assertEqual(r["status"], robot_uvidel.NE_VIDNO)
+        self.assertIn("404", r["sposob"])
+        r = robot_uvidel.reshit_yandex(vyl, None, [dict(svid[1], data=date(2026, 11, 20))])
+        self.assertIn("после выкладки обхода нет", r["sposob"])
+
+    def test_zapis_obhoda_prinimaetsya_srokami(self):
+        znach = ("2026-12-03 Яндекс (robot_uvidel.py: обход после выкладки с ответом 200 (история обхода "
+                 "Вебмастера), title в поиске ещё не сверен)")
+        roboty, otkl = sroki_zamerov.roboty_iz(znach, ["Яндекс"], date(2026, 12, 1), date(2026, 12, 14))
+        self.assertEqual((roboty, otkl), ({"Яндекс": date(2026, 12, 3)}, []))
+
+    def test_obrezannyy_title(self):
+        self.assertTrue(robot_uvidel.sovpadaet_title("Новый заголовок страницы услуги…", "Новый заголовок страницы услуги в Городе"))
+        self.assertFalse(robot_uvidel.sovpadaet_title("Новый…", "Новый заголовок"))
+
+    def test_search_api_tolko_s_klyuchom_i_limitom(self):
+        self.zhurnal(ZHURNAL_ROBOTA)
+        vyzovy = []
+
+        def api(zapros, skilly, region=None):
+            vyzovy.append(zapros)
+            return [{"url": SAYT + "/services/c/", "title": "Цены", "snippet": "Приём: цена от 1 500 ₽ за визит"}]
+
+        argv = ["--baza", str(self.koren), "--segodnya", "2026-12-14", "--search-api", "--limit", "1", "--json"]
+        with mock.patch.dict(os.environ, {}, clear=False):
+            os.environ.pop("YANDEX_AI_API_KEY", None)
+            kod, vyvod = tiho(robot_uvidel.main, argv, search_api=api)
+        self.assertEqual(vyzovy, [])
+        self.assertIn("ключа YANDEX_AI_API_KEY", vyvod)
+        with mock.patch.dict(os.environ, {"YANDEX_AI_API_KEY": "test"}):
+            kod, vyvod = tiho(robot_uvidel.main, argv, search_api=api)
+        self.assertEqual(len(vyzovy), 1)  # --limit 1
+        itogi = json.loads(vyvod)["itogi"]
+        po = {(z["nomer"], z["poiskovik"]): z for z in itogi}
+        # вызов ушёл на первую правку без данных; П-1 ждёт title, в ответе заглушки его нет
+        self.assertEqual(vyzovy[0], "url:%s/services/a/" % SAYT)
+        self.assertNotEqual(po[("П-1", "Яндекс")]["status"], robot_uvidel.UVIDEL)
+
+    def test_search_api_fragment(self):
+        r = robot_uvidel.reshit_vydacha([{"url": SAYT + "/services/c/", "title": "Цены",
+                                          "snippet": "Приём: цена от 1 500 ₽ за визит"}],
+                                        "/services/c", None, ["Цена от 1 500 ₽"], date(2026, 12, 14))
+        self.assertEqual((r["status"], r["data"]), (robot_uvidel.UVIDEL, date(2026, 12, 14)))
+
+
+ZHURNAL_PAKETA = """# Журнал
+
+### ПК-1 · группа «услуга» · цены
+Гипотеза пакета: клики группы в Google +30–60 % к D+28
+Страницы пакета: /p1/, /p2/
+Контрольные страницы: /k1/, /k2/, /k3/
+Условие отката: клики пакета на треть ниже «до» при |z| ≥ 2
+Тип и срок: контент
+
+### П-1 · /p1/ · цены
+Статус: выложена
+Пакет: ПК-1
+Группа и поиск: «услуга», Google
+Выложено: 2026-10-01
+Робот увидел: 2026-10-03 Google
+
+### П-2 · /p2/ · цены
+Статус: выложена
+Пакет: ПК-1
+Группа и поиск: «услуга», Google
+Выложено: 2026-10-01
+Робот увидел: 2026-10-02 Google
+
+### ПК-2 · группа «другая» · вопросы
+Страницы пакета: /q1/
+Контрольные страницы: /k1/, /k2/, /k3/
+Тип и срок: контент
+
+### П-3 · /q1/ · вопросы
+Статус: выложена
+Пакет: ПК-2
+Группа и поиск: «другая», Google
+Выложено: 2026-10-01
+Робот увидел:
+"""
+
+
+def ryad_po_dnyam(put, s, po, kliki):
+    """Дневной ряд «дата × страница»: kliki(дата, путь) -> клики; показы в 10 раз больше."""
+    with open(put, "w", encoding="utf-8") as f:
+        f.write("date\tpage\tclicks\timpressions\n")
+        d = s
+        while d <= po:
+            for u in ("/p1/", "/p2/", "/q1/", "/k1/", "/k2/", "/k3/"):
+                k = kliki(d, u)
+                f.write("%s\t%s%s\t%d\t%d\n" % (d.isoformat(), SAYT, u, k, 10 * k))
+            d += timedelta(days=1)
+
+
+class ZamerPaketa(Baza):
+    def zapusk(self, kliki, *dop, s=date(2026, 7, 1)):
+        self.zhurnal(ZHURNAL_PAKETA)
+        ryad = self.seo / "gsc-date-page.tsv"
+        ryad_po_dnyam(ryad, s, date(2026, 11, 9), kliki)
+        return tiho(zamer_paketa.main, ["--baza", str(self.koren), "--google", str(ryad), "--srok", "28",
+                                        "--segodnya", "2026-11-10", "--json"] + list(dop))
+
+    def test_rost_fayl_i_zapis(self):
+        def kliki(d, u):
+            if u in ("/p1/", "/p2/") and d >= date(2026, 10, 3):
+                return 12
+            return 5
+        kod, vyvod = self.zapusk(kliki, "--zapisat")
+        self.assertEqual(kod, 0, vyvod)
+        pakety = {z["paket"]: z for z in json.loads(vyvod)["pakety"]}
+        g = pakety["ПК-1"]["poiskoviki"]["Google"]
+        self.assertEqual(g["kod"], "rost")
+        self.assertEqual(g["okna"]["posle"], ["2026-10-03", "2026-10-30"])
+        self.assertEqual(g["okna"]["do"], ["2026-09-03", "2026-09-30"])  # «до» кончается накануне выкладки
+        self.assertEqual(g["summy"]["paket"]["do"]["kliki"], 280)
+        self.assertEqual(g["summy"]["paket"]["posle"]["kliki"], 672)
+        self.assertEqual(pakety["ПК-2"]["poiskoviki"]["Google"]["kod"], "zhdem_robota")
+        self.assertTrue((self.seo / "zamery" / "PK-1_D28.json").exists())
+        self.assertFalse((self.seo / "zamery" / "PK-2_D28.json").exists())
+        t = self.prochitat()
+        karta = sroki_zamerov.razobrat_vse(t)[1]["ПК-1"]
+        d28 = karta["polya"]["D+28"]
+        self.assertTrue(d28.startswith("2026-11-10 Google: клики пакета 280 → 672"), d28)
+        self.assertIn("файл zamery/PK-1_D28.json", d28)
+        otm = sroki_zamerov.otmetka_polya(d28, date(2026, 11, 10))
+        self.assertEqual((otm["vid"], otm["fayl"]), ("снят", True))
+        s = sroki_zamerov.sostoyanie(sroki_zamerov.razobrat(t)[0], date(2026, 11, 10))
+        self.assertEqual(s["zamery"][28]["Google"], "снят")
+
+    def test_padenie_daet_otkat(self):
+        def kliki(d, u):
+            if u in ("/p1/", "/p2/") and d >= date(2026, 10, 3):
+                return 2
+            return 8
+        kod, vyvod = self.zapusk(kliki)
+        g = {z["paket"]: z for z in json.loads(vyvod)["pakety"]}["ПК-1"]["poiskoviki"]["Google"]
+        self.assertEqual(g["kod"], "padenie")
+        self.assertTrue(g["otkat_po_umolchaniyu"])
+        self.assertEqual(kod, 3)
+
+    def test_ryad_ne_pokryvaet_okno(self):
+        kod, vyvod = self.zapusk(lambda d, u: 5, s=date(2026, 9, 20))
+        g = {z["paket"]: z for z in json.loads(vyvod)["pakety"]}["ПК-1"]["poiskoviki"]["Google"]
+        self.assertEqual(g["kod"], "net_dannyh")
+        self.assertIn("неизвестно, а не ноль", g["prichina"])
+        self.assertFalse((self.seo / "zamery" / "PK-1_D28.json").exists())
+
+    def test_rano(self):
+        self.zhurnal(ZHURNAL_PAKETA)
+        ryad = self.seo / "r.tsv"
+        ryad_po_dnyam(ryad, date(2026, 7, 1), date(2026, 11, 1), lambda d, u: 5)
+        kod, vyvod = tiho(zamer_paketa.main, ["--baza", str(self.koren), "--google", str(ryad), "--srok", "28",
+                                              "--segodnya", "2026-11-02", "--json"])
+        g = {z["paket"]: z for z in json.loads(vyvod)["pakety"]}["ПК-1"]["poiskoviki"]["Google"]
+        self.assertEqual(g["kod"], "rano")
+
+
+class Storozh(Baza):
+    def test_prosrochki(self):
+        self.zhurnal(ZHURNAL_ROBOTA + """
+### П-4 · /services/d/ · блок
+Статус: в ТЗ с 2026-11-20
+Группа и поиск: «услуга г», Яндекс
+Выложено:
+
+### П-5 · /services/e/ · цены
+Статус: выложена
+Группа и поиск: «услуга д», Яндекс
+Выложено: 2026-10-01
+Робот увидел: 2026-10-02 Яндекс
+Тип и срок: метаданные
+""")
+        (self.seo / "razbory" / "2026-11-20").mkdir(parents=True)
+        (self.seo / "zapiska.md").write_text("Следующий запуск: разбор 2026-12-04 (пересмотр 2027-02-01)\n",
+                                             encoding="utf-8")
+        (self.seo / "uroki-vhodyashchie.md").write_text(
+            "# Уроки\n\n### У-2011-1: что-то про цены\nДорожка: знание\nЧто увидел: …\nИтог:\n\n"
+            "### У-0112-1: закрытый\nДорожка: маршрут\nИтог: принято 05.12.2026\n", encoding="utf-8")
+        mon = self.seo / "dannye" / "monitor"
+        mon.mkdir(parents=True)
+        (mon / "2026-12-10.tsv").write_text("url\n", encoding="utf-8")
+        (mon / "2026-12-10.json").write_text('{"trevoga": true}', encoding="utf-8")
+        r = storozh.proverit_kliniku({"klinika": "Клиника-пример", "baza": self.koren, "plan_razbora": None,
+                                      "plan_peresmotra": None, "etap": "ведение"}, date(2026, 12, 14))
+        vidy = sorted(p["vid"] for p in r["prosrochki"])
+        self.assertEqual(vidy, ["выкладка", "замер", "замер", "красное", "монитор", "разбор", "робот", "урок"], r["prosrochki"])
+        self.assertTrue(r["otstayot"])
+        tekst = storozh.tekst_uvedomleniya([r], date(2026, 12, 14))
+        self.assertIn("Клиника-пример (отстающий проект):", tekst)
+        self.assertIn("разбор просрочен на 10 дн.", tekst)
+
+    def test_baza_bez_seo(self):
+        pustaya = Path(tempfile.mkdtemp())
+        try:
+            kod, vyvod = tiho(storozh.main, ["--baza", str(pustaya), "--segodnya", "2026-12-14"])
+            self.assertEqual(kod, 3)
+            self.assertIn("нет папки seo/", vyvod)
+        finally:
+            shutil.rmtree(pustaya)
+
+    def test_spisok_i_kod_vozvrata(self):
+        (self.seo / "razbory" / "2026-12-12").mkdir(parents=True)
+        spisok = self.koren / "spisok-klinik.md"
+        spisok.write_text("| № | Клиника | База | Домен | Неделя | День | Этап | Следующий разбор | Пересмотр |\n"
+                          "|---|---|---|---|---|---|---|---|---|\n"
+                          "| 1 | Пример | . | example.ru | A | пн | ведение | 2026-12-26 | 2027-02-01 |\n", encoding="utf-8")
+        kliniki = storozh.spisok_klinik(spisok)
+        self.assertEqual(kliniki[0]["plan_razbora"], date(2026, 12, 26))
+        kod, vyvod = tiho(storozh.main, ["--spisok", str(spisok), "--segodnya", "2026-12-14"])
+        self.assertEqual(kod, 0, vyvod)
+        self.assertIn("всё в срок", vyvod)
+        self.assertIn("ежедневного монитора нет", vyvod)
+
+
+if __name__ == "__main__":
+    unittest.main()
