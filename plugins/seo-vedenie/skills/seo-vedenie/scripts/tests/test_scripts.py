@@ -1,4 +1,5 @@
 """Тесты без сети: python -m unittest discover -s scripts/tests"""
+import json
 import sys
 import unittest
 from datetime import date
@@ -30,11 +31,19 @@ ZHURNAL = """# Журнал правок
 Выложено: 2026-01-01
 ```
 
+### ПК-1 · страницы группы «услуга» · цена и состав
+Гипотеза пакета: цена числом и «что входит» поднимут группу «услуга» в Яндексе
+Контрольные страницы: /services/x/, /services/y/, /services/z/
+Условие отката: Яндекс, клики группы на D+28 на треть ниже базы при |z| ≥ 2
+Тип и срок: контент
+
 ### П-1 · /services/a/ · цены на странице
 Статус: выложена
+Пакет: ПК-1
+Группа и поиск: «услуга», Яндекс
 Выложено: 2026-12-01 (отметка проекта)
 Робот увидел: 2026-12-01 Яндекс
-D+14: 2026-12-15, робот был, всё на месте
+D+14: 2026-12-15, робот был, всё на месте (dannye/2026-12/sverka-15.tsv)
 D+28:
 D+56:
 Итог:
@@ -67,8 +76,37 @@ D+56: снят
 
 ### П-6 · /services/f/ · гарантия
 Статус: выложена
+Группа и поиск: «гарантия», Яндекс
 Выложено: 2026-12-01
 Робот увидел: 2026-12-30 Яндекс
+Итог:
+
+### П-7 · /services/g/ · ссылки из статей
+Статус: выложена
+Группа и поиск: «услуга г», Яндекс
+Тип и срок: перелинковка
+Выложено: 2026-12-01
+Робот увидел: 2026-12-03
+D+14: 2026-12-17: позиция 12 -> 11, показы 140 -> 150
+D+28: 2026-12-31
+Итог:
+
+### П-8 · /services/h/ · переписан текст
+Статус: выложена
+Группа и поиск: «услуга х», Яндекс и Google
+Выложено: 2026-12-01
+Робот увидел: частично, на 2026-12-10 заголовок старый; 2026-12-05 Google (просканирована, но не проиндексирована)
+Итог:
+
+### П-9 · весь сайт · до скилла
+Статус: выложена, замера не было
+Выложено: июль 2026
+Итог:
+
+### П-10 · /services/k/ · правка без даты выкладки
+Статус: выложена
+Пакет: вне ПК-1
+Выложено: на прошлой неделе
 Итог:
 """
 
@@ -122,71 +160,150 @@ class Sverka(unittest.TestCase):
 
 
 class Sroki(unittest.TestCase):
+    """Сроки 2.0: отсчёт только от «робот увидел», план отдельно от снятого."""
+
     def setUp(self):
         self.pravki = sroki_zamerov.razobrat(ZHURNAL)
+        self.po_nomeru = {p["nomer"]: p for p in self.pravki}
 
-    def test_razbor(self):
-        self.assertEqual([p["nomer"] for p in self.pravki], ["П-1", "П-2", "П-3", "П-4", "П-5", "П-6"])
-        self.assertEqual(self.pravki[0]["polya"]["Статус"], "выложена")
+    def s(self, nomer, segodnya):
+        return sroki_zamerov.sostoyanie(self.po_nomeru[nomer], segodnya)
 
-    def test_sroki(self):
-        s = sroki_zamerov.sostoyanie(self.pravki[0], date(2026, 12, 30))
-        self.assertEqual(s["vylozheno"], date(2026, 12, 1))
-        self.assertEqual(s["zamery"][14], "снят")
-        self.assertTrue(s["zamery"][28].startswith("пора"))
-        self.assertTrue(s["zamery"][56].startswith("через 27"))
+    def test_razbor_i_kartochka_paketa(self):
+        self.assertEqual([p["nomer"] for p in self.pravki], ["П-%d" % i for i in range(1, 11)])
+        p1 = self.po_nomeru["П-1"]
+        self.assertEqual(p1["polya"]["Статус"], "выложена")
+        self.assertEqual(p1["paket"], "ПК-1")
+        self.assertEqual(sroki_zamerov.pole(p1, "Тип и срок"), "контент")  # из карточки пакета
+        self.assertIn("/services/x/", sroki_zamerov.pole(p1, "Контрольные страницы"))
+        self.assertIsNone(self.po_nomeru["П-10"]["paket"])  # «вне ПК-1» не пакет
+
+    def test_sroki_ot_robota(self):
+        s = self.s("П-1", date(2026, 12, 30))
+        self.assertEqual(s["poiskoviki"], ["Яндекс"])
+        self.assertEqual(s["nachalo"], date(2026, 12, 1))
+        self.assertEqual(s["dni"], (14, 28, 56))
+        self.assertEqual(s["zamery"][14]["Яндекс"], "снят")
+        self.assertTrue(s["zamery"][28]["Яндекс"].startswith("пора"))
+        self.assertTrue(s["zamery"][56]["Яндекс"].startswith("через 27"))
         self.assertEqual(s["pora"], [28])
+        self.assertEqual(s["otkryta_s"], date(2026, 12, 29))
 
     def test_zhdet_vykladki(self):
-        s = sroki_zamerov.sostoyanie(self.pravki[1], date(2026, 12, 15))
+        s = self.s("П-2", date(2026, 12, 15))
         self.assertIsNone(s["vylozheno"])
         self.assertEqual(s["zhdet_dney"], 14)
         self.assertFalse(s["zakryta"])
 
     def test_zakrytaya(self):
-        s = sroki_zamerov.sostoyanie(self.pravki[2], date(2026, 12, 15))
+        s = self.s("П-3", date(2026, 12, 15))
         self.assertTrue(s["zakryta"])
         self.assertEqual(s["vylozheno"], date(2026, 10, 1))
         self.assertEqual(s["pora"], [])
 
-    def test_otkryta_s_ot_robota(self):
-        s = sroki_zamerov.sostoyanie(self.pravki[0], date(2026, 12, 15))
-        self.assertEqual(s["nachalo"], date(2026, 12, 1))
-        self.assertEqual(s["otkryta_s"], date(2026, 12, 29))
-
-    def test_bez_robota_otschet_s_14_dnya(self):
-        s = sroki_zamerov.sostoyanie(self.pravki[3], date(2026, 12, 15))
+    def test_bez_robota_zhdem_a_ne_schitaem_ot_vykladki(self):
+        s = self.s("П-4", date(2026, 12, 15))
         self.assertFalse(s["robot_vidyel"])
-        self.assertEqual(s["nachalo"], date(2026, 12, 15))
+        self.assertIsNone(s["nachalo"])
+        self.assertEqual(s["zhdem_robota"], {"Яндекс": 14, "Google": 14})
+        self.assertTrue(s["zveno2"])
+        self.assertEqual(s["zamery"][14]["Яндекс"], "ждём робота")
+        self.assertEqual(s["pora"], [])
         self.assertEqual(s["otkryta_s"], date(2027, 1, 12))  # выкладка + 42 дня
 
-    def test_dva_poiskovika_berem_pozdnyuyu_datu(self):
-        s = sroki_zamerov.sostoyanie(self.pravki[4], date(2026, 12, 15))
+    def test_d14_ne_sdvigaetsya_na_28_den(self):
+        # 1.x считал D+14 от min(робот, выкладка + 14): без робота это 28-й день.
+        s = self.s("П-5", date(2026, 12, 18))
+        self.assertEqual(s["zamery"][14]["Яндекс"], "пора (срок 2026-12-18)")
+        self.assertTrue(s["zamery"][14]["Google"].startswith("через 5 дн. (2026-12-23)"))
+        self.assertEqual(s["pora_po"], [(14, "Яндекс", date(2026, 12, 18))])
+
+    def test_dva_poiskovika_stranica_otkryta_po_pozdnemu(self):
+        s = self.s("П-5", date(2026, 12, 15))
+        self.assertEqual(s["robot"], {"Яндекс": date(2026, 12, 4), "Google": date(2026, 12, 9)})
         self.assertEqual(s["nachalo"], date(2026, 12, 9))
         self.assertEqual(s["otkryta_s"], date(2027, 1, 6))
 
     def test_pozdniy_robot_ne_derzhit_dolshe_42_dney(self):
-        s = sroki_zamerov.sostoyanie(self.pravki[5], date(2027, 1, 5))
-        self.assertEqual(s["nachalo"], date(2026, 12, 15))
+        s = self.s("П-6", date(2027, 1, 5))
+        self.assertEqual(s["nachalo"], date(2026, 12, 30))  # отсчёт от робота, без сдвига
         self.assertEqual(s["otkryta_s"], date(2027, 1, 12))
+        self.assertTrue(s["do_suda"])  # страница откроется раньше D+28
+
+    def test_robot_v_budushchem_ne_prinyat(self):
+        s = self.s("П-6", date(2026, 12, 20))
+        self.assertIsNone(s["robot"]["Яндекс"])
+        self.assertTrue(s["robot_otkloneno"])
+
+    def test_plan_v_pole_ne_zamer_i_ssylki_d90(self):
+        s = self.s("П-7", date(2026, 12, 20))
+        self.assertEqual(s["dni"], (14, 28, 56, 90))
+        self.assertEqual(s["plan_v_pole"], [28])
+        self.assertEqual(s["zamery"][28]["Яндекс"], "через 11 дн. (2026-12-31)")
+        self.assertEqual(s["zamery"][14]["Яндекс"], "снят без файла")
+        self.assertEqual(s["bez_fayla"], [14])
+        s = self.s("П-7", date(2027, 1, 2))
+        self.assertIn(28, s["pora"])  # план в поле не закрывает замер
+
+    def test_ogovorki_v_robote_ne_nachinayut_otschet(self):
+        s = self.s("П-8", date(2026, 12, 15))
+        self.assertEqual(s["robot"], {"Яндекс": None, "Google": None})
+        self.assertEqual(len(s["robot_otkloneno"]), 2)
+
+    def test_bez_zamera_i_data_ne_raspoznana(self):
+        s = self.s("П-9", date(2026, 12, 15))
+        self.assertTrue(s["bez_zamera"])
+        self.assertFalse(s["vylozheno_neizvestno"])
+        s = self.s("П-10", date(2026, 12, 15))
+        self.assertTrue(s["vylozheno_neizvestno"])
+
+    def test_otmetka_polya(self):
+        seg = date(2026, 12, 20)
+        self.assertIsNone(sroki_zamerov.otmetka_polya("", seg))
+        self.assertEqual(sroki_zamerov.otmetka_polya("2026-12-21", seg)["vid"], "план")
+        self.assertEqual(sroki_zamerov.otmetka_polya("план 2026-12-01", seg)["vid"], "план")
+        self.assertEqual(sroki_zamerov.otmetka_polya("2027-01-05 позиция 3", seg)["vid"], "план")
+        o = sroki_zamerov.otmetka_polya("2026-12-07 позиция 2 (было 5), seo/dannye/2026-12/x.tsv", seg)
+        self.assertEqual(o["vid"], "снят")
+        self.assertTrue(o["fayl"] and o["cifry"])
+        o = sroki_zamerov.otmetka_polya("2026-12-10 Яндекс: позиция 4", seg)
+        self.assertEqual(o["poiskoviki"], ["Яндекс"])
+
+    def test_robot_cherez_zapyatuyu(self):
+        roboty, otkl = sroki_zamerov.roboty_iz("Яндекс 2026-12-04, Google 2026-12-09", ["Яндекс", "Google"],
+                                               date(2026, 12, 1), date(2026, 12, 20))
+        self.assertEqual(roboty, {"Яндекс": date(2026, 12, 4), "Google": date(2026, 12, 9)})
+        self.assertEqual(otkl, [])
 
     def test_vyvod(self):
         import io
-        from contextlib import redirect_stdout
         import tempfile
+        from contextlib import redirect_stdout
         with tempfile.NamedTemporaryFile("w", suffix=".md", delete=False, encoding="utf-8") as f:
             f.write(ZHURNAL)
-        buf = io.StringIO()
-        with redirect_stdout(buf):
-            sroki_zamerov.main([f.name, "--segodnya", "2026-12-20"])
-        vyvod = buf.getvalue()
-        self.assertIn("Страницы на замере", vyvod)
-        self.assertIn("/services/d/ | открыта с 2027-01-12", vyvod)
-        self.assertIn("/services/a/ | открыта с 2026-12-29", vyvod)
-        self.assertNotIn("/services/c/ | открыта", vyvod)  # закрытая правка страницу не держит
-        self.assertIn("Робот не отмечен", vyvod)
-        self.assertIn("ждут выкладки", vyvod)
-        Path(f.name).unlink()
+        try:
+            buf = io.StringIO()
+            with redirect_stdout(buf):
+                sroki_zamerov.main([f.name, "--segodnya", "2026-12-20"])
+            vyvod = buf.getvalue()
+            self.assertIn("Страницы на замере", vyvod)
+            self.assertIn("/services/d/ | открыта с 2027-01-12", vyvod)
+            self.assertIn("/services/a/ | открыта с 2026-12-29", vyvod)
+            self.assertNotIn("/services/c/ | открыта", vyvod)  # закрытая правка страницу не держит
+            self.assertIn("Ждём робота", vyvod)
+            self.assertIn("ждут выкладки", vyvod)
+            self.assertIn("В поле D+N план", vyvod)
+            self.assertIn("не принята", vyvod)
+            self.assertIn("ПК-1 | правок 1", vyvod)
+            self.assertIn("контрольных: 3", vyvod)
+            buf = io.StringIO()
+            with redirect_stdout(buf):
+                sroki_zamerov.main([f.name, "--segodnya", "2026-12-20", "--json"])
+            data = json.loads(buf.getvalue())
+            self.assertEqual(len(data["pravki"]), 10)
+            self.assertEqual(data["pakety"][0]["kontrol"], 3)
+        finally:
+            Path(f.name).unlink()
 
 
 if __name__ == "__main__":

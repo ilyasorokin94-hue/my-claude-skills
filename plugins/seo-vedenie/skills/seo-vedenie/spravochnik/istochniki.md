@@ -18,6 +18,9 @@
 - [Региональность сайта](https://yandex.ru/support/webmaster/recommendations/regionality.html)
 - [Фид «Врачи» для медицинских сайтов](https://yandex.ru/support/webmaster/ru/search-appearance/doctors)
 - [Переобход страниц](https://yandex.ru/support/webmaster/ru/robot-workings/control.md)
+- [Качество сайта и Проксима: авторитетность автора в медицине](https://yandex.ru/support/webmaster/ru/search-quality) (обновлено 22.03.2024) и [ЭПОС: экспертность, полезность, оригинальность, содержательность](https://yandex.ru/support/webmaster/ru/epos) (около 04.2026)
+- [Блог Вебмастера: обновление алгоритма качества, медицина](https://webmaster.yandex.ru/blog/yandeks-obnovlyaet-algoritm-opredeleniya-kachestvennogo-kontenta) (22.03.2024) и [нейросети не негатив, если контент проверен экспертом](https://webmaster.yandex.ru/blog/updating-search-algorithms-and-high-quality-content-on-websites) (28.03.2025)
+- [JSON-LD в Яндексе](https://yandex.ru/support/webmaster/ru/json-ld/about) и [разметка вопросов и ответов QAPage](https://yandex.ru/support/webmaster/ru/supported-schemas/q-and-a): FAQPage в списке поддерживаемых нет
 - [Что нового в Вебмастере](https://yandex.ru/support/webmaster/ru/service/about) и [рекомендации по работе с сервисом](https://yandex.ru/support/webmaster/ru/service/tips)
 
 **Google, официальная документация**
@@ -32,7 +35,9 @@
 
 **Закон (сверяет юрист клиники)**
 
-- [Новые правила платных медицинских услуг, ПП РФ № 736 от 11.05.2023: что должно быть на сайте](https://www.advgazeta.ru/ag-expert/advices/novye-pravila-okazaniya-platnykh-meditsinskikh-uslug/)
+- [Правила платных медицинских услуг, ПП РФ № 659 от 30.05.2026](https://legalacts.ru/doc/postanovlenie-pravitelstva-rf-ot-30052026-n-659-ob-utverzhdenii/): действуют с 01.09.2026 вместо ПП № 736; что должно быть на сайте: п. 13–14, 16, 17, 21, 40–48. Разбор: [ppt.ru, 21.08.2026](https://ppt.ru/news/medicinskie-organizacii/utverzhdeny-novye-pravila-okazaniya-platnykh-meditsinskikh-uslug)
+- [ФЗ «О рекламе», ст. 24: реклама медицинских услуг, плашка о противопоказаниях не меньше 5% площади](https://legalacts.ru/doc/federalnyi-zakon-ot-13032006-n-38-fz-o/glava-3/statja-24/)
+- [Письмо ФАС от 28.08.2015 № АК/45828/15](https://www.v2b.ru/documents/pismo-fas-rf-ot-28-08-2015-ak-45828-15/): информация на своём сайте обычно не реклама, выделенный баннер или попап может ею стать
 
 **Отраслевые разборы**
 

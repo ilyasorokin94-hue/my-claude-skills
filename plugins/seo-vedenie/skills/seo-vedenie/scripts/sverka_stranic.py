@@ -1,9 +1,17 @@
 #!/usr/bin/env python3
 """Сверка страниц живого сайта: что реально отдаёт сервер.
 
-Для каждой страницы: код ответа, редиректы, title, description, H1, canonical,
-запрет индексации, число слов. Только чтение, без зависимостей и без
-выполнения скриптов страницы.
+Для каждой страницы: код ответа (первый и итоговый), редиректы, title,
+description, H1, canonical, запрет индексации (meta robots и X-Robots-Tag),
+robots.txt для Яндекса, YandexAdditional и Google, число слов. Только чтение,
+без зависимостей и без выполнения скриптов страницы.
+
+Сравнение с прошлым снимком (--sravnit) делит изменения на дрейф:
+- красное: появился noindex, Disallow в robots.txt, сменился canonical или
+  редирект, страница перестала отвечать 200;
+- жёлтое: изменились title, H1, description, robots.txt; адрес пропал из списка;
+- сведения: новый адрес, поломка исправилась.
+Рядом с таблицей кладутся robots.txt (*.robots.json) и дрейф (*.drejf.tsv).
 
 Примеры:
   python sverka_stranic.py https://example.ru/ https://example.ru/ceny/
@@ -15,6 +23,7 @@
 import argparse
 import csv
 import gzip
+import json
 import re
 import sys
 import time
@@ -26,12 +35,20 @@ from html.parser import HTMLParser
 from pathlib import Path
 from xml.etree import ElementTree
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from lib import robots as robots_txt  # noqa: E402
+
 UA = "Mozilla/5.0 (compatible; seo-vedenie-sverka/1.0; read-only site check)"
+# Новые столбцы дописаны в конец: старые таблицы и их читатели не ломаются.
 POLYA = [
     "url", "kod", "itog_url", "redirektov", "title", "title_dlina",
     "description", "description_dlina", "h1_shtuk", "h1", "canonical",
     "robots", "slov", "zamechaniya",
+    "itog_kod", "robots_txt_yandex", "robots_txt_yandexadditional", "robots_txt_google",
 ]
+ROBOTS_POLYA = {"Яндекс": "robots_txt_yandex", "YandexAdditional": "robots_txt_yandexadditional",
+                "Google": "robots_txt_google"}
+NEPOLNYY_OBHOD = 0.10  # больше 10% страниц без ответа (5xx, 403, 429, ошибка): обход неполный
 TITLE_MAX = 70
 DESCRIPTION_MAX = 160
 
@@ -192,8 +209,53 @@ def raskodirovat(telo, zagolovki):
     return telo.decode("utf-8", "replace")
 
 
-def proverit(url, timeout=20, max_redirektov=5):
-    """Страница -> строка таблицы (словарь по POLYA)."""
+def origin(url):
+    ch = urllib.parse.urlsplit(url)
+    return "%s://%s" % (ch.scheme, ch.netloc)
+
+
+def zagruzit_robots(nachalo, timeout=20, max_redirektov=5):
+    """robots.txt сайта -> {"kod", "status", "tekst", "razbor"}.
+
+    status: ok (прочитан), net (4xx: ограничений нет), nedostupen (5xx или
+    ошибка: что видит робот, неизвестно; не «можно»).
+    """
+    url = nachalo + "/robots.txt"
+    try:
+        for _ in range(max_redirektov + 1):
+            kod, zagolovki, telo = zaprosit(url, timeout)
+            if kod in (301, 302, 303, 307, 308) and zagolovki.get("Location"):
+                url = normalizovat(urllib.parse.urljoin(url, zagolovki["Location"]))
+                continue
+            break
+    except Exception as e:
+        return {"kod": "oshibka", "status": "nedostupen", "tekst": "", "razbor": None,
+                "prichina": szhat(str(e))[:120]}
+    if kod == 200:
+        tekst = raskodirovat(telo, zagolovki)
+        return {"kod": kod, "status": "ok", "tekst": tekst, "razbor": robots_txt.razobrat(tekst)}
+    if 400 <= kod < 500 and kod != 429:
+        return {"kod": kod, "status": "net", "tekst": "", "razbor": robots_txt.razobrat("")}
+    return {"kod": kod, "status": "nedostupen", "tekst": "", "razbor": None}
+
+
+def otmetit_robots(stroka, robots, url):
+    """Вердикты robots.txt по роботам в столбцы строки."""
+    if robots is None:
+        return
+    if robots["razbor"] is None:
+        for pole in ROBOTS_POLYA.values():
+            stroka[pole] = "неизвестно: robots.txt ответ %s" % robots["kod"]
+        return
+    for imya, v in robots_txt.proverit_url(robots["razbor"], url).items():
+        stroka[ROBOTS_POLYA[imya]] = "можно" if v["mozhno"] else "запрет: " + v["pravilo"]
+
+
+def proverit(url, timeout=20, max_redirektov=5, robots_kesh=None):
+    """Страница -> строка таблицы (словарь по POLYA).
+
+    robots_kesh: словарь {сайт: robots.txt}; None, если robots.txt не проверяем.
+    """
     stroka = dict.fromkeys(POLYA, "")
     stroka["url"] = url
     tekushchiy = normalizovat(url)
@@ -210,11 +272,13 @@ def proverit(url, timeout=20, max_redirektov=5):
             break
     except Exception as e:
         stroka["kod"] = "oshibka"
+        stroka["itog_kod"] = "oshibka"
         stroka["zamechaniya"] = "не открылась: %s" % szhat(str(e))[:120]
         return stroka
 
     if not stroka["kod"]:
         stroka["kod"] = kod
+    stroka["itog_kod"] = kod
     stroka["itog_url"] = tekushchiy
     stroka["redirektov"] = redirektov
     x_robots = szhat(zagolovki.get("X-Robots-Tag") or "").lower()
@@ -223,6 +287,11 @@ def proverit(url, timeout=20, max_redirektov=5):
         stroka.update(razobrat_html(raskodirovat(telo, zagolovki)))
     if x_robots:
         stroka["robots"] = (stroka["robots"] + "; " if stroka["robots"] else "") + "x-robots-tag: " + x_robots
+    if robots_kesh is not None:
+        sayt = origin(tekushchiy)
+        if sayt not in robots_kesh:
+            robots_kesh[sayt] = zagruzit_robots(sayt, timeout)
+        otmetit_robots(stroka, robots_kesh[sayt], tekushchiy)
     stroka["zamechaniya"] = "; ".join(zamechaniya(stroka, kod))
     return stroka
 
@@ -252,6 +321,12 @@ def zamechaniya(s, itog_kod):
         z.append("H1: %d" % s["h1_shtuk"])
     if "noindex" in s["robots"] or re.search(r":\s*none", s["robots"]):
         z.append("запрет индексации")
+    zapret = [imya for imya, pole in ROBOTS_POLYA.items() if str(s.get(pole, "")).startswith("запрет")]
+    if zapret:
+        pravilo = str(s.get(ROBOTS_POLYA[zapret[0]], "")).split(": ", 1)[-1]
+        z.append("robots.txt закрывает: %s (%s)" % (", ".join(zapret), pravilo))
+    if any(str(s.get(pole, "")).startswith("неизвестно") for pole in ROBOTS_POLYA.values()):
+        z.append("robots.txt не прочитан: что видит робот, неизвестно")
     if not s["canonical"]:
         z.append("нет canonical")
     elif bez_slesha(normalizovat(urllib.parse.urljoin(s["itog_url"], s["canonical"]))) != bez_slesha(s["itog_url"]):
@@ -293,23 +368,113 @@ def prochitat_tsv(put):
         return {s["url"]: s for s in csv.DictReader(f, delimiter="\t")}
 
 
-def sravnit(novye, starye):
-    """Список строк «что изменилось» между двумя сверками."""
-    izmeneniya = []
+KRASNOE, ZHELTOE, SVEDENIYA = "красное", "жёлтое", "сведения"
+
+
+def _zapret_indeksa(robots):
+    return bool(re.search(r"noindex|:\s*none", robots or ""))
+
+
+def _kod(s):
+    """Итоговый код ответа; в таблицах 1.x его нет, тогда первый."""
+    return str(s.get("itog_kod") or s.get("kod") or "")
+
+
+def _canonical(s):
+    c = (s.get("canonical") or "").strip()
+    if not c:
+        return ""
+    return bez_slesha(normalizovat(urllib.parse.urljoin(s.get("itog_url") or s.get("url") or "", c)))
+
+
+def drejf(novye, starye):
+    """Дрейф между двумя сверками: список {uroven, url, pole, bylo, stalo}."""
+    izm = []
+
+    def dob(uroven, url, pole, bylo="", stalo=""):
+        izm.append({"uroven": uroven, "url": url, "pole": pole, "bylo": str(bylo), "stalo": str(stalo)})
+
     novye_po_url = {s["url"]: s for s in novye}
     for url in sorted(set(novye_po_url) - set(starye)):
-        izmeneniya.append("новый адрес: %s" % url)
+        dob(SVEDENIYA, url, "новый адрес")
     for url in sorted(set(starye) - set(novye_po_url)):
-        izmeneniya.append("адрес пропал из списка: %s" % url)
+        dob(ZHELTOE, url, "адрес пропал из списка")
     for url, s in novye_po_url.items():
         st = starye.get(url)
         if not st:
             continue
-        for pole in ("kod", "itog_url", "title", "description", "h1", "canonical", "robots"):
+        kb, ks = _kod(st), _kod(s)
+        if kb != ks:
+            if ks != "200":
+                dob(KRASNOE, url, "код ответа", kb, ks)
+            else:
+                dob(SVEDENIYA, url, "код ответа снова 200", kb, ks)
+        if (st.get("itog_url") or "") != (s.get("itog_url") or "") and (st.get("itog_url") or s.get("itog_url")):
+            dob(KRASNOE, url, "редирект", st.get("itog_url"), s.get("itog_url"))
+        zb, zs = _zapret_indeksa(st.get("robots")), _zapret_indeksa(s.get("robots"))
+        if zs and not zb:
+            dob(KRASNOE, url, "noindex", st.get("robots"), s.get("robots"))
+        elif zb and not zs:
+            dob(SVEDENIYA, url, "noindex снят", st.get("robots"), s.get("robots"))
+        for imya, pole in ROBOTS_POLYA.items():
+            bylo, stalo = str(st.get(pole) or ""), str(s.get(pole) or "")
+            if not bylo or bylo == stalo:
+                continue  # в таблицах 1.x столбца нет: сравнивать не с чем
+            if stalo.startswith("запрет"):
+                dob(KRASNOE, url, "robots.txt " + imya, bylo, stalo)
+            elif bylo.startswith("запрет") and stalo == "можно":
+                dob(SVEDENIYA, url, "robots.txt " + imya + " открыт", bylo, stalo)
+            else:
+                dob(ZHELTOE, url, "robots.txt " + imya, bylo, stalo)
+        cb, cs = _canonical(st), _canonical(s)
+        if cb != cs:
+            if cs and cs != bez_slesha(s.get("itog_url") or ""):
+                dob(KRASNOE, url, "canonical", st.get("canonical"), s.get("canonical"))
+            else:
+                dob(ZHELTOE, url, "canonical", st.get("canonical"), s.get("canonical"))
+        for pole, imya in (("title", "title"), ("h1", "H1"), ("description", "description")):
             bylo, stalo = str(st.get(pole, "")), str(s.get(pole, ""))
             if bylo != stalo:
-                izmeneniya.append("%s | %s: «%s» -> «%s»" % (url, pole, bylo[:90], stalo[:90]))
-    return izmeneniya
+                dob(ZHELTOE, url, imya, bylo, stalo)
+    poryadok = {KRASNOE: 0, ZHELTOE: 1, SVEDENIYA: 2}
+    izm.sort(key=lambda x: (poryadok[x["uroven"]], x["url"]))
+    return izm
+
+
+def drejf_robots(novye, starye):
+    """Сравнение robots.txt по сайтам: {сайт: (добавлено, убрано)}; только изменившиеся."""
+    rez = {}
+    for sayt, r in (novye or {}).items():
+        if sayt not in (starye or {}):
+            continue
+        dob, ubr = robots_txt.raznica(starye[sayt].get("tekst", ""), r.get("tekst", ""))
+        if dob or ubr:
+            rez[sayt] = (dob, ubr)
+    return rez
+
+
+def tekst_drejfa(x):
+    if x["pole"] in ("новый адрес", "адрес пропал из списка"):
+        return "[%s] %s: %s" % (x["uroven"], x["pole"], x["url"])
+    return "[%s] %s | %s: «%s» -> «%s»" % (x["uroven"], x["url"], x["pole"], x["bylo"][:90], x["stalo"][:90])
+
+
+def sravnit(novye, starye):
+    """Список строк «что изменилось» между двумя сверками (с уровнем дрейфа)."""
+    return [tekst_drejfa(x) for x in drejf(novye, starye)]
+
+
+def obhod_nepolnyy(stroki):
+    """Доля страниц без ответа (5xx, 403, 401, 429, ошибка) и признак «обход неполный»."""
+    if not stroki:
+        return 0.0, False
+    plohie = 0
+    for s in stroki:
+        k = _kod(s)
+        if k == "oshibka" or k in ("401", "403", "429") or k.startswith("5"):
+            plohie += 1
+    dolya = plohie / len(stroki)
+    return dolya, dolya > NEPOLNYY_OBHOD
 
 
 def main(argv=None):
@@ -324,7 +489,8 @@ def main(argv=None):
     ap.add_argument("--sitemap", help="адрес sitemap.xml: проверить все страницы из него")
     ap.add_argument("--max", type=int, default=300, help="не больше стольких страниц (по умолчанию 300)")
     ap.add_argument("--out", help="куда положить TSV (по умолчанию cache/sverka-<дата>.tsv)")
-    ap.add_argument("--sravnit", help="TSV прошлой сверки: показать, что изменилось")
+    ap.add_argument("--sravnit", help="TSV прошлой сверки: дрейф красный, жёлтый и сведения")
+    ap.add_argument("--bez-robots", action="store_true", help="не читать robots.txt (быстрее, но без проверки запретов)")
     ap.add_argument("--delay", type=float, default=0.5, help="пауза между запросами, секунд")
     ap.add_argument("--timeout", type=float, default=20)
     a = ap.parse_args(argv)
@@ -348,11 +514,12 @@ def main(argv=None):
         print("Адресов %d, проверяю первые %d (--max)." % (len(spisok), a.max))
         spisok = spisok[:a.max]
 
+    robots_kesh = None if a.bez_robots else {}
     stroki = []
     for i, url in enumerate(spisok):
         if i:
             time.sleep(a.delay)
-        stroki.append(proverit(url, a.timeout))
+        stroki.append(proverit(url, a.timeout, robots_kesh=robots_kesh))
 
     if a.out:
         vyhod = Path(a.out)
@@ -363,28 +530,57 @@ def main(argv=None):
         w = csv.DictWriter(f, fieldnames=POLYA, delimiter="\t", extrasaction="ignore")
         w.writeheader()
         w.writerows(stroki)
+    put_robots = vyhod.with_suffix(".robots.json")
+    if robots_kesh is not None:
+        with open(put_robots, "w", encoding="utf-8") as f:
+            json.dump({sayt: {"kod": r["kod"], "status": r["status"], "tekst": r["tekst"]}
+                       for sayt, r in robots_kesh.items()}, f, ensure_ascii=False, indent=1)
 
     s_zamechaniyami = [s for s in stroki if s["zamechaniya"]]
     print("Страниц: %d. С ответом 200: %d. С замечаниями: %d." % (
         len(stroki), sum(1 for s in stroki if str(s["kod"]) == "200" and not s["redirektov"]), len(s_zamechaniyami)))
     if len(stroki) <= 8:
         for s in stroki:
-            print("\n%s\n  код %s%s\n  title (%s): %s\n  description (%s): %s\n  H1 (%s шт.): %s\n  canonical: %s\n  директивы роботам: %s\n  замечания: %s" % (
-                s["url"], s["kod"], (" -> " + s["itog_url"]) if s["redirektov"] else "",
+            print("\n%s\n  код %s%s\n  title (%s): %s\n  description (%s): %s\n  H1 (%s шт.): %s\n  canonical: %s\n  директивы роботам: %s\n  robots.txt: %s\n  замечания: %s" % (
+                s["url"], s["kod"], (" -> %s (%s)" % (s["itog_url"], s["itog_kod"])) if s["redirektov"] else "",
                 s["title_dlina"], s["title"], s["description_dlina"], s["description"],
-                s["h1_shtuk"], s["h1"], s["canonical"] or "нет", s["robots"] or "нет", s["zamechaniya"] or "нет"))
+                s["h1_shtuk"], s["h1"], s["canonical"] or "нет", s["robots"] or "нет",
+                "; ".join("%s %s" % (imya, s[pole]) for imya, pole in ROBOTS_POLYA.items() if s.get(pole)) or "не проверялся",
+                s["zamechaniya"] or "нет"))
     else:
         for s in s_zamechaniyami[:22]:
             print("  %s | %s" % (s["url"], s["zamechaniya"]))
         if len(s_zamechaniyami) > 22:
             print("  … ещё %d, все в таблице" % (len(s_zamechaniyami) - 22))
+    for sayt, r in sorted((robots_kesh or {}).items()):
+        if r["status"] != "ok":
+            print("robots.txt %s: %s" % (sayt, "нет (ответ %s), ограничений нет" % r["kod"] if r["status"] == "net"
+                                          else "не прочитан (ответ %s): что видит робот, неизвестно" % r["kod"]))
+    dolya, nepolnyy = obhod_nepolnyy(stroki)
+    if nepolnyy:
+        print("Обход неполный: %.0f%% страниц без ответа (5xx, 403, 429, ошибка). Выводы по сайту черновые." % (100 * dolya))
     if a.sravnit:
-        izm = sravnit(stroki, prochitat_tsv(a.sravnit))
-        print("\nИзменилось с прошлой сверки: %d" % len(izm))
-        for stroka in izm[:20]:
-            print("  " + stroka)
+        izm = drejf(stroki, prochitat_tsv(a.sravnit))
+        krasnoe = sum(1 for x in izm if x["uroven"] == KRASNOE)
+        zheltoe = sum(1 for x in izm if x["uroven"] == ZHELTOE)
+        print("\nДрейф с прошлой сверки: красное %d, жёлтое %d, сведения %d" % (
+            krasnoe, zheltoe, len(izm) - krasnoe - zheltoe))
+        for x in izm[:20]:
+            print("  " + tekst_drejfa(x))
         if len(izm) > 20:
-            print("  … ещё %d" % (len(izm) - 20))
+            print("  … ещё %d, все в %s" % (len(izm) - 20, vyhod.with_suffix(".drejf.tsv").name))
+        staryy_robots = Path(a.sravnit).with_suffix(".robots.json")
+        if robots_kesh is not None and staryy_robots.exists():
+            with open(staryy_robots, encoding="utf-8") as f:
+                for sayt, (dob, ubr) in drejf_robots(robots_kesh, json.load(f)).items():
+                    print("  [%s] robots.txt %s изменился: %s" % (ZHELTOE, sayt, "; ".join(
+                        ["+ " + s for s in dob] + ["- " + s for s in ubr])[:300]))
+        with open(vyhod.with_suffix(".drejf.tsv"), "w", encoding="utf-8", newline="") as f:
+            w = csv.DictWriter(f, fieldnames=["uroven", "url", "pole", "bylo", "stalo"], delimiter="\t")
+            w.writeheader()
+            w.writerows(izm)
+        if krasnoe:
+            print("Красное: ремонт вне очереди, руководителю сразу (компас 3, «Сразу звать руководителя»).")
     print("\nТаблица: %s" % vyhod)
     return 0
 
