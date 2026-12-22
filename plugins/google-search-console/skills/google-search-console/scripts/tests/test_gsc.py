@@ -27,6 +27,11 @@ def make_sa(tmp):
             "token_uri": "https://oauth2.googleapis.com/token"}, pub
 
 
+def no_network():
+    """Лента событий Google в этих проверках не нужна: работаем без неё."""
+    return mock.patch.object(gsc, "load_events", return_value=([], ""))
+
+
 def b64d(s):
     return base64.urlsafe_b64decode(s + "=" * (-len(s) % 4))
 
@@ -74,11 +79,11 @@ class AuthTests(unittest.TestCase):
 
 class SiteTests(unittest.TestCase):
     def test_resolve_prefers_domain_property(self):
-        sites = [{"siteUrl": "https://dentalharmony.ru/"}, {"siteUrl": "sc-domain:dentalharmony.ru"}]
+        sites = [{"siteUrl": "https://example.ru/"}, {"siteUrl": "sc-domain:example.ru"}]
         with mock.patch.object(gsc, "list_sites", return_value=sites):
-            self.assertEqual(gsc.resolve_site("https://www.dentalharmony.ru/x"), "sc-domain:dentalharmony.ru")
+            self.assertEqual(gsc.resolve_site("https://www.example.ru/x"), "sc-domain:example.ru")
         with mock.patch.object(gsc, "list_sites", return_value=sites[:1]):
-            self.assertEqual(gsc.resolve_site("dentalharmony.ru"), "https://dentalharmony.ru/")
+            self.assertEqual(gsc.resolve_site("example.ru"), "https://example.ru/")
 
     def test_resolve_unknown_site_errors(self):
         with mock.patch.object(gsc, "list_sites", return_value=[{"siteUrl": "sc-domain:a.ru"}]):
@@ -91,20 +96,23 @@ class PerfTests(unittest.TestCase):
         def fake(method, url, body=None, scope=None):
             if not body.get("dimensions"):
                 return {"rows": [{"clicks": 10, "impressions": 200, "ctr": 0.05, "position": 12.0}]}
+            if body["dimensions"] == ["brandedClassification"]:
+                raise gsc.GscHttpError(400, "not enough data")
             return {"rows": [
-                {"keys": ["зубная гармония"], "clicks": 5, "impressions": 20, "ctr": 0.25, "position": 1.2},
-                {"keys": ["имплантация балашиха"], "clicks": 1, "impressions": 90, "ctr": 0.01, "position": 18.0}]}
+                {"keys": ["клиника ромашка"], "clicks": 5, "impressions": 20, "ctr": 0.25, "position": 1.2},
+                {"keys": ["имплантация цена"], "clicks": 1, "impressions": 90, "ctr": 0.01, "position": 18.0}]}
         tmp = tempfile.mkdtemp()
-        with mock.patch.object(gsc, "gsc", side_effect=fake), \
+        with mock.patch.object(gsc, "gsc", side_effect=fake), no_network(), \
                 mock.patch.object(gsc, "CACHE_DIR", tmp), \
                 mock.patch.object(gsc, "resolve_site", return_value="sc-domain:x.ru"):
             buf = io.StringIO()
             with redirect_stdout(buf):
-                rc = gsc.main(["perf", "--site", "x.ru", "--brand", "гармони"])
+                rc = gsc.main(["perf", "--site", "x.ru", "--brand", "ромашк"])
         out = buf.getvalue()
         self.assertEqual(rc, 0)
         self.assertIn("Клики с видимыми запросами: 6 из 10 (60%)", out)
         self.assertIn("Бренд: клики 5, показы 20; небрендовые видимые: клики 1, показы 90", out)
+        self.assertIn("Верим --brand", out)
         files = os.listdir(tmp)
         self.assertEqual(len(files), 1)
         with open(os.path.join(tmp, files[0])) as fh:
@@ -112,18 +120,18 @@ class PerfTests(unittest.TestCase):
 
     def test_quickwins_filters_positions_and_brand(self):
         rows = {"rows": [
-            {"keys": ["гармония"], "clicks": 0, "impressions": 50, "ctr": 0, "position": 5},
-            {"keys": ["брекеты балашиха"], "clicks": 1, "impressions": 80, "ctr": 0.01, "position": 9},
+            {"keys": ["ромашка"], "clicks": 0, "impressions": 50, "ctr": 0, "position": 5},
+            {"keys": ["брекеты цена"], "clicks": 1, "impressions": 80, "ctr": 0.01, "position": 9},
             {"keys": ["виниры"], "clicks": 0, "impressions": 80, "ctr": 0, "position": 35}]}
-        with mock.patch.object(gsc, "gsc", return_value=rows), \
+        with mock.patch.object(gsc, "gsc", return_value=rows), no_network(), \
                 mock.patch.object(gsc, "CACHE_DIR", tempfile.mkdtemp()), \
                 mock.patch.object(gsc, "resolve_site", return_value="sc-domain:x.ru"):
             buf = io.StringIO()
             with redirect_stdout(buf):
-                gsc.main(["quickwins", "--site", "x.ru", "--brand", "гармони"])
+                gsc.main(["quickwins", "--site", "x.ru", "--brand", "ромашк"])
         out = buf.getvalue()
         self.assertIn(": 1", out.splitlines()[0])
-        self.assertIn("брекеты балашиха", out)
+        self.assertIn("брекеты цена", out)
         self.assertNotIn("виниры", out)
 
 
