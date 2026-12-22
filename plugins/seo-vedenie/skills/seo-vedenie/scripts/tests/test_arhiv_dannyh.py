@@ -72,6 +72,9 @@ class Status(Papka):
         self.assertEqual(r["status"], "net_dostupa")
         r = ad.opredelit_status(self.papka / "net.tsv", "Error: curl failed for https://x", 1, "", None, None, "tablica")
         self.assertEqual(r["status"], "oshibka")
+        (self.papka / "svodka.txt").write_text("Error: no host matching 'x' in cache.\n", encoding="utf-8")
+        r = ad.opredelit_status(self.papka / "svodka.txt", "Error: no host matching 'x' in cache.", 1, "", None, None, "tekst")
+        self.assertEqual(r["status"], "oshibka")
         ryad(self.papka / "r.tsv", date(2026, 11, 1), 3)
         r = ad.opredelit_status(self.papka / "r.tsv", "", 0, "NOT_LOADED", None, None, "tablica")
         self.assertEqual(r["status"], "ok")
@@ -101,6 +104,37 @@ class Status(Papka):
     def test_bez_manifesta(self):
         self.assertEqual(self.zapusk("proverit", "--papka", str(self.papka))[0], 3)
 
+    def test_sverka_s_itogom_kabineta(self):
+        """Так нашлась ошибка «один день вместо 14»: страницы сверяем с показами всего сайта за те же дни."""
+        def razdel(imya, tekst):
+            (self.papka / (imya + ".tsv")).write_text(tekst, encoding="utf-8")
+            self.zapusk("zapis", "--papka", str(self.papka), "--razdel", imya, "--istochnik", "Вебмастер API",
+                        "--fayl", imya + ".tsv", "--kod", "0")
+
+        def proverit():
+            return self.zapusk("proverit", "--papka", str(self.papka))
+        dni = [(date(2026, 11, 4) + timedelta(days=i)).isoformat() for i in range(14)]
+        razdel("yandex-stranicy-po-dnyam", "date\ttext\timpressions\tclicks\n" + "".join(
+            "%s\t/a/\t30\t2\n%s\t/b/\t10\t\n" % (d, d) for d in dni))
+        kod, vyvod = proverit()
+        self.assertEqual(kod, 0, vyvod)
+        self.assertIn("не с чем сверить, нет раздела yandex-zaprosy-po-dnyam", vyvod)
+        ryad(self.papka / "x.tsv", date(2026, 10, 1), 50, {date(2026, 10, 1) + timedelta(days=i): 40 for i in range(50)})
+        razdel("yandex-zaprosy-po-dnyam", (self.papka / "x.tsv").read_text(encoding="utf-8"))
+        kod, vyvod = proverit()
+        self.assertEqual(kod, 0, vyvod)
+        self.assertIn("показы по страницам 560, весь сайт за те же дни 560 (дней 14, 2026-11-04..2026-11-17): 100%, сходится", vyvod)
+        razdel("yandex-stranicy-14dn", "text\timpressions\tclicks\n/a/\t30\t2\n/b/\t10\t0\n")  # суммы за один день
+        kod, vyvod = proverit()
+        self.assertEqual(kod, 3)
+        self.assertIn("таблица сумм 40, а по дням за тот же срок 560, РАСХОДИТСЯ", vyvod)
+        self.assertIn("Выводов по страницам и запросам Яндекса нет", vyvod)
+        razdel("yandex-stranicy-14dn", "text\timpressions\tclicks\n/a/\t420\t28\n/b/\t140\t0\n")
+        self.assertEqual(proverit()[0], 0)
+        razdel("yandex-stranicy-po-dnyam", "date\ttext\timpressions\tclicks\n" + "".join("%s\t/a/\t9\t2\n" % d for d in dni))
+        self.assertIn("22%", proverit()[1])
+        self.assertEqual(proverit()[0], 3)
+
 
 class Arhiv(Papka):
     def test_skleyka_ryada_i_perepis_zadnim_chislom(self):
@@ -123,6 +157,27 @@ class Arhiv(Papka):
         m = self.manifest(self.dannye / "arhiv")
         self.assertEqual(m["yandex-ryad"]["poslednyaya_data"], "2026-12-12")
         self.assertEqual(len(m["yandex-ryad"]["fayly"]), 2)
+
+    def test_stranicy_po_dnyam_kopyatsya_i_propusk_viden(self):
+        """Строки по дням из query_analytics.sh: пустые ячейки не плодят дублей, дыра между разборами названа."""
+        shapka = "date\ttext\timpressions\tclicks\tctr\tposition\tdemand\n"
+        for papka, s in (("api-01", date(2026, 11, 1)), ("api-10", date(2026, 11, 10)), ("api-30", date(2026, 11, 28))):
+            p = self.dannye / "2026-11" / papka
+            p.mkdir(parents=True)
+            with open(p / "s.tsv", "w", encoding="utf-8") as f:
+                f.write(shapka)
+                for i in range(14):
+                    d = (s + timedelta(days=i)).isoformat()
+                    f.write("%s\t/a/\t40\t2\t5.00\t7.10\t300\n%s\t/b/\t0\t0\t\t\t\n" % (d, d))
+            self.zapusk("zapis", "--papka", str(p), "--razdel", "yandex-stranicy-po-dnyam", "--istochnik", "Вебмастер API",
+                        "--fayl", "s.tsv", "--kod", "0")
+            kod, vyvod = self.zapusk("arhiv", "--papka", str(p))
+            self.assertEqual(kod, 0, vyvod)
+        self.assertIn("нет дней 2026-11-24..2026-11-27", vyvod)
+        zag, stroki = ad.prochitat_tablicu(self.dannye / "arhiv" / "yandex-stranicy-po-dnyam.tsv")
+        self.assertEqual(len(stroki), 2 * (23 + 14))
+        self.assertEqual(self.manifest(self.dannye / "arhiv")["yandex-stranicy-po-dnyam"]["propuski"],
+                         ["2026-11-24..2026-11-27"])
 
     def test_snimok_bez_daty_kopiey(self):
         (self.papka / "z.tsv").write_text("text\timpressions\nзапрос\t2.0\n", encoding="utf-8")

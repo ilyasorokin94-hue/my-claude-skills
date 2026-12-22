@@ -1,6 +1,6 @@
 {
   "name": "yandex-webmaster",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "description": "Yandex Webmaster API: site management, search queries, indexing, sitemaps, recrawl, links, feeds.",
   "author": {
     "name": "Polyakov"

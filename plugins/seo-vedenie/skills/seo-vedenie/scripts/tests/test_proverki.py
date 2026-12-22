@@ -199,6 +199,24 @@ class ProverkaTz(Papka):
         self.assertEqual(g["П-1"]["топ-5"][0], proverka_tz.FLAG)
         self.assertEqual(kod, 0)
 
+    def test_ni_odnoy_pravki_ne_raspoznano(self):
+        """Файл без заголовков «## Правка N» не проверен, а не «всё проходит»."""
+        for tz in ("# ТЗ\n\nСделать цены на странице услуги.\n", "# ТЗ\n\n### 1. Цены\nЧто: блок цен.\n"):
+            kod, g = self.zapusk(tz=tz)
+            self.assertEqual((kod, g), (3, {}))
+        put = self.seo / "razbory" / "2026-12-14" / "tz.md"
+        kod, vyvod = tiho(proverka_tz.main, [str(put)])
+        self.assertEqual(kod, 3)
+        self.assertIn("ТЗ не проверено", vyvod)
+
+    def test_adres_stranicy(self):
+        tz = ("# ТЗ\n\n## Правка 1 · П-9 · двенадцать страниц\nЧто: цены.\nПризнаки: код 200\n\n"
+              "## Срочный ремонт · sitemap.xml\nЧто: вернуть карту сайта.\nПризнаки: код 200\n")
+        kod, g = self.zapusk(tz=tz)
+        self.assertEqual(kod, 3)
+        self.assertEqual(g["П-9"]["адрес страницы"][0], proverka_tz.NE_PROHODIT)
+        self.assertEqual(g["sitemap.xml"]["адрес страницы"][0], proverka_tz.NE_PRIMENIMO)
+
     def test_net_priznakov(self):
         tz = "# ТЗ\n\n## Правка 1 · П-5 · /services/e/\nЧто: вопросы.\nКак проверить: на странице есть вопросы.\n"
         kod, g = self.zapusk(tz=tz)

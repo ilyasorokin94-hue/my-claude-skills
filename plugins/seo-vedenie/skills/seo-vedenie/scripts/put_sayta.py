@@ -1,0 +1,678 @@
+#!/usr/bin/env python3
+"""Путь сайта: на каком этапе клиника, какой шаг следующий и кто его держит.
+
+Порядок этапов, шагов и ворот лежит в put/put-sayta.json. Состояние сайта
+лежит в закрытой базе клиники: seo/put.tsv, строка на шаг, а у шагов
+«по кругу» (5.3–5.8) строка на каждое направление. Держит порядок код, а не
+память: следующий шаг у сайта всегда один, «готово» без доказательства и
+ожидание без вопроса и срока не принимаются.
+
+Команды:
+  python put_sayta.py nachat <база>/seo/put.tsv --vhod а --sayt "Клиника А"
+  python put_sayta.py napravlenie <база>/seo/put.tsv "Имплантация"
+  python put_sayta.py otmetit <база>/seo/put.tsv 3.3 --status "ждём Яндекс" \\
+      --chto "регион на проверке" --srok 2026-10-15
+  python put_sayta.py gde <база>/seo/put.tsv
+  python put_sayta.py svod <база А>/seo/put.tsv <база Б>/seo/put.tsv
+  python put_sayta.py svod --spisok <рабочая папка>/seo/spisok-klinik.md
+  python put_sayta.py proverka      цел ли источник и свежа ли put/shagi.md
+  python put_sayta.py stranica      собрать put/shagi.md из источника
+
+Вход: «а» сайт уже работает, «б» новый сайт или переезд (порядок шагов
+другой). Код возврата: 0 порядок, 2 ошибка в файле или источнике, 3 есть
+шаги, у которых прошёл срок: пора смотреть ответ или замер. Сколько дней назад
+была последняя отметка, сказано словами: сайт открывают по запросу, перерыв не
+ошибка. Файл клиники меняют только nachat, napravlenie и otmetit. Появился в
+методике новый шаг: у клиник он сам встаёт «не начато».
+"""
+import argparse
+import json
+import sys
+from datetime import date
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from lib import tablicy  # noqa: E402
+
+KOREN = Path(__file__).resolve().parent.parent
+ISTOCHNIK = KOREN / "put" / "put-sayta.json"
+STRANICA = KOREN / "put" / "shagi.md"
+STOLBCY = ["shag", "napravlenie", "status", "data", "kto_derzhit", "sleduyushchee", "srok", "dokazatelstvo"]
+GOTOVO, NE_NUZHNO = "готово", "не нужно"
+ZAKRYT = (GOTOVO, NE_NUZHNO)
+ZHDYOM = {"ждём клинику": "клиника", "ждём руководителя": "руководитель",
+          "ждём проект": "проект", "ждём Яндекс": "Яндекс"}
+V_RABOTE, NE_NACHATO = "в работе", "не начато"
+VHOD_LATINICEY = {"a": "а", "b": "б"}
+POLYA_SHAGA = ("kod", "imya", "kto", "zachem", "gotovo", "dokazatelstvo", "kak")
+
+
+class OshibkaPuti(Exception):
+    """Файл пути или источник нельзя читать: сообщение для человека."""
+
+
+# --- источник ---------------------------------------------------------------
+
+def istochnik(put=ISTOCHNIK):
+    with open(put, encoding="utf-8") as f:
+        return json.load(f)
+
+
+def shagi(d):
+    """Код шага -> шаг с полем etap (код этапа)."""
+    return {s["kod"]: dict(s, etap=e["kod"]) for e in d["etapy"] for s in e["shagi"]}
+
+
+def ranshe(d, vhod, kod):
+    """Чего шаг ждёт в этом входе: общие предшественники, которые стоят раньше него, и свои у входа."""
+    opis = d["vhody"][vhod]
+    mesto = {k: i for i, k in enumerate(opis["poryadok"])}
+    obshchie = [p for p in shagi(d)[kod].get("posle", []) if mesto.get(p, 10 ** 6) < mesto[kod]]
+    return obshchie + [p for p in opis.get("posle", {}).get(kod, []) if p not in obshchie]
+
+
+def fazy(d, vhod):
+    """Части пути у входа, где порядок другой: [(имя, [коды])]. Нет частей: одна безымянная."""
+    opis = d["vhody"][vhod]
+    rez = [("", [])]
+    nachala = {f["s"]: f["imya"] for f in opis.get("fazy", [])}
+    for k in opis["poryadok"]:
+        if k in nachala:
+            rez.append((nachala[k], []))
+        rez[-1][1].append(k)
+    return [f for f in rez if f[1]]
+
+
+def proverit_istochnik(d, koren=KOREN):
+    """Ошибки источника пути списком строк (пусто = цел)."""
+    osh = []
+    kody = [s["kod"] for e in d["etapy"] for s in e["shagi"]]
+    for k in sorted({k for k in kody if kody.count(k) > 1}):
+        osh.append("код шага повторяется: %s" % k)
+    vse = shagi(d)
+    for st in list(ZHDYOM) + list(ZAKRYT) + [V_RABOTE, NE_NACHATO]:
+        if st not in d["statusy"]:
+            osh.append("в источнике нет статуса «%s», который знает скрипт" % st)
+    for e in d["etapy"]:
+        for s in e["shagi"]:
+            for pole in POLYA_SHAGA:
+                if not s.get(pole):
+                    osh.append("%s: пустое поле %s" % (s.get("kod", "?"), pole))
+            if not s["kod"].startswith(e["kod"] + "."):
+                osh.append("%s стоит в этапе %s" % (s["kod"], e["kod"]))
+            if s.get("kto") not in d["roli"]:
+                osh.append("%s: неизвестная роль «%s»" % (s["kod"], s.get("kto")))
+            for p in s.get("posle", []):
+                if p not in vse:
+                    osh.append("%s: предшественника %s нет" % (s["kod"], p))
+            for f in s.get("kak", []):
+                if not (Path(koren) / f).exists():
+                    osh.append("%s: нет файла %s" % (s["kod"], f))
+        for k in e["vorota"]["shagi"]:
+            if k not in vse or vse[k]["etap"] != e["kod"]:
+                osh.append("ворота этапа %s: шаг %s не из этого этапа" % (e["kod"], k))
+    for p in d.get("processy", []):
+        if p.get("nachalo") not in vse:
+            osh.append("%s: шага начала %s нет" % (p["kod"], p.get("nachalo")))
+        for f in p.get("kak", []):
+            if not (Path(koren) / f).exists():
+                osh.append("%s: нет файла %s" % (p["kod"], f))
+    for v, opis in d["vhody"].items():
+        por = opis["poryadok"]
+        if sorted(por) != sorted(set(kody)):
+            lishnie, net = sorted(set(por) - set(kody)), sorted(set(kody) - set(por))
+            osh.append("вход «%s»: порядок неполный: лишние %s, нет %s, повторов %d" % (v, lishnie, net, len(por) - len(set(por))))
+        for k, svoi in opis.get("posle", {}).items():
+            for x in [k] + svoi:
+                if x not in vse:
+                    osh.append("вход «%s»: в своих зависимостях неизвестный шаг %s" % (v, x))
+        for k in opis.get("vorota", []):
+            if k not in vse:
+                osh.append("вход «%s»: ворота на неизвестном шаге %s" % (v, k))
+        for f in opis.get("fazy", []):
+            if f["s"] not in vse:
+                osh.append("вход «%s»: часть «%s» начинается с неизвестного шага %s" % (v, f["imya"], f["s"]))
+    if osh:
+        return osh
+    # Для работающего сайта порядок обязан уважать все зависимости. У другого входа часть общих
+    # зависимостей стоит позже и не действует, но без опоры шаг не остаётся: её даёт сам вход.
+    for v, opis in d["vhody"].items():
+        por = opis["poryadok"]
+        for k in por:
+            svoi = opis.get("posle", {}).get(k, [])
+            for p in (vse[k].get("posle", []) if v == "а" else []) + svoi:
+                if por.index(p) > por.index(k):
+                    osh.append("вход «%s»: %s стоит раньше своего предшественника %s" % (v, k, p))
+            if vse[k].get("posle") and not ranshe(d, v, k):
+                osh.append("вход «%s»: %s ничего не ждёт и открылся бы в первый день" % (v, k))
+    # Круг в зависимостях остановил бы путь навсегда.
+    cvet = {}
+
+    def obhod(k, sled):
+        if cvet.get(k) == 2:
+            return
+        if cvet.get(k) == 1:
+            osh.append("круг в зависимостях: %s" % " → ".join(sled + [k]))
+            return
+        cvet[k] = 1
+        for p in vse[k].get("posle", []):
+            obhod(p, sled + [k])
+        cvet[k] = 2
+
+    for k in kody:
+        obhod(k, [])
+    return osh
+
+
+def _ssylki(d, kak):
+    """Файлы шага ссылками от папки put/, с понятными именами."""
+    imena = d.get("imena_faylov", {})
+    return ", ".join("[%s](%s)" % (imena.get(f, Path(f).name),
+                                   Path(f).name if f.startswith("put/") else "../" + f) for f in kak)
+
+
+def sobrat_stranicu(d):
+    """Источник -> текст put/shagi.md."""
+    vyhod = [
+        "# Шаги пути сайта",
+        "",
+        "Собрано из [put-sayta.json](put-sayta.json) командой `python scripts/put_sayta.py stranica`:",
+        "правят источник, а не эту страницу. Как пользоваться путём: [README.md](README.md).",
+        "Версия пути %s от %s." % (d["versiya"], d["obnovleno"]),
+        "",
+        "«Да» у исполнителя значит: без согласия руководителя шаг не закрыть. «Круг»: шаг",
+        "повторяется по каждому направлению очереди.",
+    ]
+    for e in d["etapy"]:
+        vorota = e["vorota"]["tekst"]
+        if e["vorota"]["shagi"]:
+            vorota += " (шаги %s)" % ", ".join(e["vorota"]["shagi"])
+        vyhod += ["", "## Этап %s. %s" % (e["kod"], e["imya"]), "",
+                  "- **Вопрос:** %s" % e["vopros"],
+                  "- **У обычного агентства это:** %s." % e["agentstvo"],
+                  "- **Клиника получает:** %s." % e["klinike"],
+                  "- **Ворота:** %s." % vorota]
+        if e.get("krug"):
+            vyhod += ["", e["krug"]]
+        vyhod += ["", "| Шаг | Зачем | Готово, когда | Доказательство | Кто | После | Как |",
+                  "|---|---|---|---|---|---|---|"]
+        for s in e["shagi"]:
+            kto = s["kto"] + (" + «да»" if s.get("da") else "") + (" · круг" if s.get("krug") else "")
+            vyhod.append("| **%s** %s | %s | %s | %s | %s | %s | %s |" % (
+                s["kod"], s["imya"], s["zachem"], s["gotovo"], s["dokazatelstvo"], kto,
+                ", ".join(s.get("posle", [])) or "сразу", _ssylki(d, s["kak"])))
+    vyhod += ["", "## Что повторяется по запросу", "",
+              "Само по расписанию ничего не запускается ([механика](../SKILL.md)).", "",
+              "| Процесс | Когда | Кто | Зачем | Начинается после | Как |", "|---|---|---|---|---|---|"]
+    for p in d["processy"]:
+        vyhod.append("| **%s** %s | %s | %s | %s | %s | %s |" % (
+            p["kod"], p["imya"], p["kogda"], p["kto"], p["zachem"], p["nachalo"], _ssylki(d, p["kak"])))
+    vyhod += ["", "## Порядок по входам", ""]
+    for v, opis in d["vhody"].items():
+        vyhod.append("- **Вход «%s», %s** (%s): %s." % (
+            v, opis["imya"][0].lower() + opis["imya"][1:], opis["kogda"],
+            "; ".join((i + ": " if i else "") + " → ".join(kody) for i, kody in fazy(d, v))))
+        svoi = opis.get("posle", {})
+        if svoi:
+            vyhod.append("  Здесь шаги ждут ещё и других: %s." % "; ".join(
+                "%s после %s" % (k, ", ".join(svoi[k])) for k in opis["poryadok"] if k in svoi))
+        if opis.get("vorota"):
+            vyhod.append("  Кроме обычных ворот здесь держат дорогу шаги %s." % ", ".join(opis["vorota"]))
+    return "\n".join(vyhod) + "\n"
+
+
+# --- файл клиники -----------------------------------------------------------
+
+def novyy_ryad(shag, napravlenie=""):
+    r = dict.fromkeys(STOLBCY, "")
+    r.update({"shag": shag, "napravlenie": napravlenie, "status": NE_NACHATO})
+    return r
+
+
+def novye_ryady(d, vhod):
+    """Строка «не начато» на каждый шаг в порядке входа. Направления добавляет команда napravlenie."""
+    return [novyy_ryad(k) for k in d["vhody"][vhod]["poryadok"]]
+
+
+def prochitat(put):
+    """seo/put.tsv -> (шапка {сайт, вход, начат}, строки)."""
+    put = Path(put)
+    if not put.exists():
+        raise OshibkaPuti("нет файла %s: заведите командой nachat" % put)
+    shapka, telo = {}, []
+    for s in put.read_text(encoding="utf-8-sig").splitlines():
+        if s.startswith("#"):
+            for kusok in s.lstrip("# ").split("|"):
+                klyuch, _, znachenie = kusok.partition(":")
+                shapka[klyuch.strip().lower()] = znachenie.strip()
+        elif s.strip():
+            telo.append(s)
+    zagolovok = [c.strip() for c in telo[0].split("\t")] if telo else []
+    net = [c for c in STOLBCY if c not in zagolovok]
+    if net:
+        raise OshibkaPuti("%s: нет столбцов %s" % (put, ", ".join(net)))
+    ryady = []
+    for s in telo[1:]:
+        yacheyki = [c.strip() for c in s.split("\t")]
+        if len(yacheyki) > len(zagolovok) and any(yacheyki[len(zagolovok):]):
+            raise OshibkaPuti("%s: лишний столбец в строке «%s»" % (put, s[:60]))
+        r = dict(zip(zagolovok, yacheyki))
+        ryady.append({c: r.get(c, "") for c in STOLBCY})
+    shapka["вход"] = VHOD_LATINICEY.get(shapka.get("вход", "").lower(), shapka.get("вход", "").lower())
+    return shapka, ryady
+
+
+def zapisat(put, shapka, ryady):
+    stroki = ["# сайт: %s | вход: %s | начат: %s" % (shapka.get("сайт", ""), shapka["вход"], shapka.get("начат", "")),
+              "\t".join(STOLBCY)]
+    stroki += ["\t".join(" ".join(r[c].split()) for c in STOLBCY) for r in ryady]
+    put = Path(put)
+    put.parent.mkdir(parents=True, exist_ok=True)
+    put.write_text("\n".join(stroki) + "\n", encoding="utf-8")
+
+
+def imya_ryada(d, r):
+    s = shagi(d).get(r["shag"])
+    return "%s %s%s" % (r["shag"], s["imya"] if s else "?", " (%s)" % r["napravlenie"] if r["napravlenie"] else "")
+
+
+def proverit_put(d, shapka, ryady):
+    """Ошибки файла клиники списком строк (пусто = можно верить)."""
+    osh, vse, bylo = [], shagi(d), set()
+    if shapka.get("вход") not in d["vhody"]:
+        return ["первая строка: нужен вход «а» или «б», а стоит «%s»" % shapka.get("вход", "")]
+    for r in ryady:
+        imya = imya_ryada(d, r)
+        if r["shag"] not in vse:
+            osh.append("неизвестный шаг «%s»" % r["shag"])
+            continue
+        klyuch = (r["shag"], r["napravlenie"].lower())
+        if klyuch in bylo:
+            osh.append("%s: строка повторяется" % imya)
+        bylo.add(klyuch)
+        if r["napravlenie"] and not vse[r["shag"]].get("krug"):
+            osh.append("%s: шаг один на сайт, направление не нужно" % imya)
+        if r["status"] not in d["statusy"]:
+            osh.append("%s: неизвестный статус «%s»" % (imya, r["status"]))
+            continue
+        for pole in ("data", "srok"):
+            if r[pole] and tablicy.data_iz(r[pole]) is None:
+                osh.append("%s: в «%s» нужна дата ГГГГ-ММ-ДД, а стоит «%s»" % (imya, pole, r[pole]))
+        if r["status"] == "готово" and not (r["dokazatelstvo"] and r["data"]):
+            osh.append("%s: «готово» без доказательства или даты" % imya)
+        if r["status"] == "не нужно" and not r["dokazatelstvo"]:
+            osh.append("%s: «не нужно» без причины" % imya)
+        if r["status"] in ZHDYOM and not (r["sleduyushchee"] and r["srok"]):
+            osh.append("%s: «%s» без вопроса или срока" % (imya, r["status"]))
+    return osh
+
+
+def dopolnit(d, shapka, ryady):
+    """Шаги источника, которых в файле нет, встают «не начато». Возвращает их коды."""
+    est = {(r["shag"], r["napravlenie"]) for r in ryady}
+    napr, net = _napravleniya(ryady) or [""], []
+    for k in d["vhody"].get(shapka.get("вход"), {}).get("poryadok", []):
+        for n in napr if shagi(d)[k].get("krug") else [""]:
+            if (k, n) not in est:
+                ryady.append(novyy_ryad(k, n))
+                net.append(k)
+    return list(dict.fromkeys(net))
+
+
+# --- где сайт ---------------------------------------------------------------
+
+def derzhit(d, r):
+    """Кто держит строку: явно записанный, тот, кого ждём, или роль шага."""
+    return r["kto_derzhit"] or ZHDYOM.get(r["status"]) or shagi(d)[r["shag"]]["kto"]
+
+
+def _napravleniya(ryady):
+    rez = []
+    for r in ryady:
+        if r["napravlenie"] and r["napravlenie"] not in rez:
+            rez.append(r["napravlenie"])
+    return rez
+
+
+def po_poryadku(d, vhod, ryady):
+    """Строки в порядке пути; подряд идущие шаги по кругу: сначала всё первое направление."""
+    vse = shagi(d)
+    karta = {(r["shag"], r["napravlenie"]): r for r in ryady}
+    napr = _napravleniya(ryady) or [""]
+    rez, por, i = [], d["vhody"][vhod]["poryadok"], 0
+    while i < len(por):
+        if not vse[por[i]].get("krug"):
+            rez.append(karta.get((por[i], "")))
+            i += 1
+            continue
+        j = i
+        while j < len(por) and vse[por[j]].get("krug"):
+            j += 1
+        rez += [karta.get((k, n)) for n in napr for k in por[i:j]]
+        i = j
+    return [r for r in rez if r]
+
+
+def zakryt_shag(d, ryady, kod, napravlenie=""):
+    """Закрыт ли шаг: для шага по кругу в этом направлении, без направления хотя бы в одном."""
+    svoi = [r for r in ryady if r["shag"] == kod]
+    if shagi(d)[kod].get("krug") and napravlenie:
+        svoi = [r for r in svoi if r["napravlenie"] == napravlenie]
+    return any(r["status"] in ZAKRYT for r in svoi)
+
+
+def mozhno(d, vhod, ryady, r):
+    """Чего шаг ещё ждёт от предыдущих: список незакрытых предшественников."""
+    return [p for p in ranshe(d, vhod, r["shag"]) if not zakryt_shag(d, ryady, p, r["napravlenie"])]
+
+
+def _schet(ryady):
+    """Сделано и всего. Лишние шаги («не нужно») в счёт не идут: это не работа, а пропуск."""
+    nuzhnye = [r for r in ryady if r["status"] != NE_NUZHNO]
+    return {"zakryto": sum(1 for r in nuzhnye if r["status"] == GOTOVO), "vsego": len(nuzhnye)}
+
+
+def _kratko(d, r, segodnya=None):
+    s = shagi(d)[r["shag"]]
+    rez = {"shag": r["shag"], "imya": s["imya"], "napravlenie": r["napravlenie"], "status": r["status"],
+           "derzhit": derzhit(d, r), "chto": r["sleduyushchee"], "srok": r["srok"], "da": bool(s.get("da"))}
+    srok = tablicy.data_iz(r["srok"]) if r["srok"] else None
+    rez["prosrochen_dney"] = (segodnya - srok).days if segodnya and srok and srok < segodnya else 0
+    return rez
+
+
+def sostoyanie(d, shapka, ryady, segodnya):
+    """Этап, ворота, один следующий шаг, что рядом, кого ждём, у чего прошёл срок."""
+    vhod = shapka["вход"]
+    po_por = po_poryadku(d, vhod, ryady)
+    otkrytye = [r for r in po_por if r["status"] not in ZAKRYT]
+    etapy = {e["kod"]: e for e in d["etapy"]}
+
+    # Сейчас сайт там, где первый незакрытый шаг ворот. Этапы «рядом» дорогу не держат,
+    # если вход не поставил свои ворота: новый сайт не открывают без текстов, врачей и согласий.
+    svoi_vorota = d["vhody"][vhod].get("vorota", [])
+    vorota = [k for k in d["vhody"][vhod]["poryadok"] if k in svoi_vorota or
+              (k in etapy[shagi(d)[k]["etap"]]["vorota"]["shagi"] and not etapy[shagi(d)[k]["etap"]].get("ryadom"))]
+    derzhit_kod = next((k for k in vorota if not zakryt_shag(d, ryady, k)), None)
+    posledniy = [e for e in d["etapy"] if not e["vorota"]["shagi"] and not e.get("chernovik")]
+    etap = etapy[shagi(d)[derzhit_kod]["etap"]] if derzhit_kod else (posledniy[0] if posledniy else d["etapy"][-1])
+
+    idut = [r for r in otkrytye if r["status"] not in ZHDYOM]
+    gotovy = [r for r in idut if r["status"] == V_RABOTE] + \
+             [r for r in idut if r["status"] == NE_NACHATO and not mozhno(d, vhod, ryady, r)
+              and not etapy[shagi(d)[r["shag"]]["etap"]].get("chernovik")]
+    # Первым идёт шаг, который открывает ворота этого этапа. Держат его другие: доделываем начатое и хвосты.
+    u_vorot = [r for r in gotovy if r["shag"] in vorota and shagi(d)[r["shag"]]["etap"] == etap["kod"]]
+    sleduyushchiy = (u_vorot + gotovy)[0] if gotovy else None
+    # Рядом: по одному шагу на каждого другого исполнителя, и отдельно по этапам, которые идут рядом.
+    def polosa(r):
+        return bool(etapy[shagi(d)[r["shag"]]["etap"]].get("ryadom")), derzhit(d, r)
+
+    ryadom, zanyaty = [], {polosa(sleduyushchiy)} if sleduyushchiy else set()
+    for r in gotovy:
+        if r is not sleduyushchiy and polosa(r) not in zanyaty:
+            zanyaty.add(polosa(r))
+            ryadom.append(_kratko(d, r, segodnya))
+
+    yacheyki = {}
+    for e in d["etapy"]:
+        svoi = [r for r in ryady if shagi(d)[r["shag"]]["etap"] == e["kod"]]
+        proydeny = bool(e["vorota"]["shagi"]) and all(zakryt_shag(d, ryady, k) for k in e["vorota"]["shagi"])
+        nachat_ = any(r["status"] not in (NE_NACHATO, NE_NUZHNO) for r in svoi)
+        yacheyki[e["kod"]] = dict(_schet(svoi), vorota=proydeny, nachat=nachat_)
+
+    napravleniya = []
+    for n in _napravleniya(ryady):
+        svoi = [r for r in po_por if r["napravlenie"] == n]
+        tek = next((r for r in svoi if r["status"] not in ZAKRYT), None)
+        napravleniya.append(dict(_schet(svoi), imya=n, seychas=_kratko(d, tek, segodnya) if tek else None))
+    kratko = [_kratko(d, r, segodnya) for r in otkrytye]
+    otmetki = [x for x in map(tablicy.data_iz, [r["data"] for r in ryady if r["data"]] + [shapka.get("начат", "")]) if x]
+    dney = (segodnya - max(otmetki)).days if otmetki else 0
+    return {
+        "sayt": shapka.get("сайт", ""), "vhod": vhod, "nachat": shapka.get("начат", ""),
+        "etap": {"kod": etap["kod"], "imya": etap["imya"], "vorota": etap["vorota"]["tekst"],
+                 "chast": next((i for i, kody in fazy(d, vhod) if derzhit_kod in kody), "")},
+        "derzhit_vorota": next((_kratko(d, r, segodnya) for r in po_por
+                                if r["shag"] == derzhit_kod and r["status"] not in ZAKRYT), None),
+        "sleduyushchiy": _kratko(d, sleduyushchiy, segodnya) if sleduyushchiy else None,
+        "ryadom": ryadom,
+        "zhdyom": [k for k in kratko if k["status"] in ZHDYOM],
+        "prosrocheno": [k for k in kratko if k["prosrochen_dney"] > 0],
+        "napravleniya": napravleniya, "etapy": yacheyki,
+        "otmetka": max(otmetki).isoformat() if otmetki else "",
+        "otmetka_dney": dney,
+    }
+
+
+def strokoy(k):
+    chasti = ["%s %s%s" % (k["shag"], k["imya"], " (%s)" % k["napravlenie"] if k["napravlenie"] else "")]
+    if k["chto"]:
+        chasti.append(k["chto"])
+    chasti.append("держит %s" % k["derzhit"] + (", нужно «да» руководителя" if k["da"] and k["status"] not in ZHDYOM else ""))
+    if k["srok"]:
+        chasti.append("срок %s" % k["srok"] if k["prosrochen_dney"] <= 0 else
+                      "можно смотреть с %s" % k["srok"] if k["status"] == "ждём Яндекс" else
+                      "срок %s прошёл, %d дн. назад" % (k["srok"], k["prosrochen_dney"]))
+    return "; ".join(chasti)
+
+
+def tekst_gde(s):
+    rez = ["%s, вход «%s», на пути с %s" % (s["sayt"] or "Сайт", s["vhod"], s["nachat"] or "?"),
+           "Этап %s «%s»%s. Ворота: %s." % (s["etap"]["kod"], s["etap"]["imya"],
+                                          ", " + s["etap"]["chast"] if s["etap"]["chast"] else "", s["etap"]["vorota"])]
+    if s["derzhit_vorota"]:
+        rez.append("Ворота держит: %s (%s)." % (strokoy(s["derzhit_vorota"]), s["derzhit_vorota"]["status"]))
+    if s["sleduyushchiy"]:
+        rez.append("Следующий шаг: %s." % strokoy(s["sleduyushchiy"]))
+    else:
+        rez.append("Следующего шага нет: всё открытое ждёт ответа." if s["zhdyom"] else "Открытых шагов нет.")
+    if s["otmetka"]:
+        rez.append("Последняя отметка %s, %d дн. назад." % (s["otmetka"], s["otmetka_dney"]))
+    for zag, spisok in (("Рядом, не дожидаясь", s["ryadom"]), ("Ждём", s["zhdyom"]), ("Срок прошёл", s["prosrocheno"])):
+        if spisok:
+            rez.append(zag + ":")
+            rez += ["  - %s" % strokoy(k) for k in spisok]
+    for n in s["napravleniya"]:
+        rez.append("Направление «%s»: закрыто %d из %d%s" % (
+            n["imya"], n["zakryto"], n["vsego"], ", сейчас %s %s" % (n["seychas"]["shag"], n["seychas"]["imya"]) if n["seychas"] else ""))
+    return "\n".join(rez)
+
+
+def yacheyka(e):
+    """✓ этап закрыт; ✓ 4/6 ворота пройдены, есть хвост; 2/6 идёт; · не начат; – этому сайту не нужен."""
+    if not e["vsego"]:
+        return "–"
+    if e["zakryto"] == e["vsego"]:
+        return "✓"
+    if e["vorota"]:
+        return "✓ %d/%d" % (e["zakryto"], e["vsego"])
+    return "%d/%d" % (e["zakryto"], e["vsego"]) if e["nachat"] else "·"
+
+
+def tekst_svod(d, sostoyaniya):
+    kody = [e["kod"] for e in d["etapy"]]
+    rez = ["| Сайт | Этап | %s | Следующий шаг | Держит | Срок | Ждём | Отметка |" % " | ".join(kody),
+           "|---|---|%s---|---|---|---|---|" % ("---|" * len(kody))]
+    for s in sostoyaniya:
+        k = s["sleduyushchiy"]
+        rez.append("| %s | %s %s%s | %s | %s | %s | %s | %s | %s |" % (
+            s["sayt"], s["etap"]["kod"], s["etap"]["imya"], " (%s)" % s["etap"]["chast"] if s["etap"]["chast"] else "",
+            " | ".join(yacheyka(s["etapy"][x]) for x in kody),
+            "%s %s%s" % (k["shag"], k["chto"] or k["imya"], " (%s)" % k["napravlenie"] if k["napravlenie"] else "") if k else "нет",
+            k["derzhit"] if k else "", (k["srok"] or "") if k else "",
+            "; ".join("%s: %s" % (z["derzhit"], z["chto"]) for z in s["zhdyom"]) or "никого",
+            s["otmetka"]))
+    return "\n".join(rez)
+
+
+# --- команды ----------------------------------------------------------------
+
+def prochitat_i_proverit(d, put):
+    shapka, ryady = prochitat(put)
+    osh = proverit_put(d, shapka, ryady)
+    if osh:
+        raise OshibkaPuti("%s:\n%s" % (put, "\n".join("  - " + o for o in osh)))
+    dopolnit(d, shapka, ryady)
+    return shapka, ryady
+
+
+def k_nachat(d, a):
+    put = Path(a.put)
+    if put.exists():
+        raise OshibkaPuti("%s уже есть, поверх не пишу" % put)
+    vhod = VHOD_LATINICEY.get(a.vhod.lower(), a.vhod.lower())
+    if vhod not in d["vhody"]:
+        raise OshibkaPuti("вход «%s»: нужен «а» (сайт работает) или «б» (новый сайт или переезд)" % a.vhod)
+    zapisat(put, {"сайт": a.sayt, "вход": vhod, "начат": a.segodnya.isoformat()}, novye_ryady(d, vhod))
+    print("Заведён %s: вход «%s», %s." % (put, vhod, d["vhody"][vhod]["imya"].lower()))
+    return 0
+
+
+def k_napravlenie(d, a):
+    shapka, ryady = prochitat_i_proverit(d, a.put)
+    imya = " ".join(a.imya.split())
+    if not imya:
+        raise OshibkaPuti("направление без названия")
+    if imya.lower() in [n.lower() for n in _napravleniya(ryady)]:
+        raise OshibkaPuti("направление «%s» уже есть" % imya)
+    krug = [k for k in d["vhody"][shapka["вход"]]["poryadok"] if shagi(d)[k].get("krug")]
+    pustye = [r for r in ryady if r["shag"] in krug and not r["napravlenie"]]
+    if pustye:  # первое направление занимает заготовленные строки
+        for r in pustye:
+            r["napravlenie"] = imya
+    else:
+        for k in krug:
+            posledniy = max(i for i, r in enumerate(ryady) if r["shag"] == k)
+            ryady.insert(posledniy + 1, novyy_ryad(k, imya))
+    zapisat(a.put, shapka, ryady)
+    print("Направление «%s» добавлено: шаги %s." % (imya, ", ".join(krug)))
+    return 0
+
+
+def k_otmetit(d, a):
+    shapka, ryady = prochitat_i_proverit(d, a.put)
+    svoi = [r for r in ryady if r["shag"] == a.shag and r["napravlenie"].lower() == (a.napravlenie or "").lower()]
+    if not svoi:
+        est = [r["napravlenie"] for r in ryady if r["shag"] == a.shag]
+        raise OshibkaPuti("нет строки %s%s%s" % (a.shag, " (%s)" % a.napravlenie if a.napravlenie else "",
+                                                "; есть направления: %s" % ", ".join(est) if any(est) else ""))
+    r = svoi[0]
+    r.update({"status": a.status, "data": a.segodnya.isoformat(), "sleduyushchee": a.chto or "",
+              "srok": a.srok or "", "kto_derzhit": a.kto or ""})
+    if a.dokazatelstvo:
+        r["dokazatelstvo"] = a.dokazatelstvo
+    osh = proverit_put(d, shapka, ryady)
+    if osh:
+        raise OshibkaPuti("не записано:\n%s" % "\n".join("  - " + o for o in osh))
+    zapisat(a.put, shapka, ryady)
+    print("Записано: %s, «%s»." % (imya_ryada(d, r), a.status))
+    print(tekst_gde(sostoyanie(d, shapka, ryady, a.segodnya)))
+    return 0
+
+
+def k_gde(d, a):
+    shapka, ryady = prochitat_i_proverit(d, a.put)
+    s = sostoyanie(d, shapka, ryady, a.segodnya)
+    print(json.dumps(s, ensure_ascii=False, indent=1) if a.json else tekst_gde(s))
+    return 3 if s["prosrocheno"] else 0
+
+
+def k_svod(d, a):
+    puti = []
+    for x in a.sayty or []:
+        imya, znak, put = x.partition("=")
+        puti.append((imya.strip(), Path(put)) if znak else ("", Path(x)))  # имя возьмём из шапки файла
+    if a.spisok:
+        import storozh  # только здесь: сторож сам зовёт этот скрипт
+        puti += [(k["klinika"], Path(k["baza"]) / "seo" / "put.tsv") for k in storozh.spisok_klinik(a.spisok)]
+    if not puti:
+        raise OshibkaPuti("svod: назовите файлы put.tsv (можно «Имя=путь») или --spisok")
+    sost, bez = [], []
+    for imya, put in puti:
+        try:
+            shapka, ryady = prochitat_i_proverit(d, put)
+        except OshibkaPuti as e:
+            bez.append("%s: %s" % (imya or put, e))
+            continue
+        sost.append(dict(sostoyanie(d, shapka, ryady, a.segodnya), sayt=imya or shapka.get("сайт") or str(put)))
+    if a.json:
+        print(json.dumps({"segodnya": a.segodnya.isoformat(), "sayty": sost, "ne_prochitano": bez}, ensure_ascii=False, indent=1))
+    else:
+        print(tekst_svod(d, sost))
+        for b in bez:
+            print("\nНе в таблице: " + b)
+    if bez:
+        return 2
+    return 3 if any(s["prosrocheno"] for s in sost) else 0
+
+
+def k_proverka(d, a):
+    osh = proverit_istochnik(d)
+    if not osh and (not STRANICA.exists() or STRANICA.read_text(encoding="utf-8") != sobrat_stranicu(d)):
+        osh.append("put/shagi.md отстала от источника: python scripts/put_sayta.py stranica")
+    print("\n".join(osh) if osh else "Путь цел: этапов %d, шагов %d, входов %d." % (
+        len(d["etapy"]), len(shagi(d)), len(d["vhody"])))
+    return 2 if osh else 0
+
+
+def k_stranica(d, a):
+    osh = proverit_istochnik(d)
+    if osh:
+        raise OshibkaPuti("источник с ошибками, страницу не собираю:\n%s" % "\n".join("  - " + o for o in osh))
+    STRANICA.write_text(sobrat_stranicu(d), encoding="utf-8")
+    print("Собрано: %s" % STRANICA)
+    return 0
+
+
+def main(argv=None):
+    for potok in (sys.stdout, sys.stderr):
+        try:
+            potok.reconfigure(encoding="utf-8")
+        except (AttributeError, ValueError):
+            pass
+    ap = argparse.ArgumentParser(description="Путь сайта: этап, следующий шаг, кого ждём.")
+    pod = ap.add_subparsers(dest="komanda", required=True)
+
+    def komanda(imya, func, opisanie, put=True):
+        p = pod.add_parser(imya, help=opisanie)
+        if put:
+            p.add_argument("put", help="seo/put.tsv в базе клиники")
+        p.add_argument("--segodnya", help="дата ГГГГ-ММ-ДД (по умолчанию сегодня)")
+        p.set_defaults(func=func)
+        return p
+
+    p = komanda("nachat", k_nachat, "завести файл пути")
+    p.add_argument("--vhod", required=True, help="а: сайт работает; б: новый сайт или переезд")
+    p.add_argument("--sayt", default="", help="название клиники")
+    p = komanda("napravlenie", k_napravlenie, "добавить направление в круг 5.3–5.8")
+    p.add_argument("imya")
+    p = komanda("otmetit", k_otmetit, "записать статус шага")
+    p.add_argument("shag")
+    p.add_argument("--status", required=True)
+    p.add_argument("--napravlenie")
+    p.add_argument("--chto", help="что делаем дальше или какой вопрос задан")
+    p.add_argument("--srok", help="до какой даты, ГГГГ-ММ-ДД")
+    p.add_argument("--kto", help="кто держит, если не роль шага")
+    p.add_argument("--dokazatelstvo", help="файл, адрес или причина")
+    p = komanda("gde", k_gde, "этап, следующий шаг, кого ждём")
+    p.add_argument("--json", action="store_true")
+    p = komanda("svod", k_svod, "таблица всех сайтов", put=False)
+    p.add_argument("sayty", nargs="*", help="файлы put.tsv, имя берём из файла; другое имя: Имя=путь")
+    p.add_argument("--spisok", help="список клиник агентства (shablony/spisok-klinik.md)")
+    p.add_argument("--json", action="store_true")
+    komanda("proverka", k_proverka, "проверить источник пути", put=False)
+    komanda("stranica", k_stranica, "собрать put/shagi.md", put=False)
+    a = ap.parse_args(argv)
+    a.segodnya = tablicy.data_iz(a.segodnya) if a.segodnya else date.today()
+    if a.segodnya is None:
+        ap.error("--segodnya: нужна дата ГГГГ-ММ-ДД")
+    try:
+        return a.func(istochnik(), a)
+    except OshibkaPuti as e:
+        print("Ошибка: %s" % e, file=sys.stderr)
+        return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main())

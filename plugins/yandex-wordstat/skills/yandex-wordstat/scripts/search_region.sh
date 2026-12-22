@@ -22,7 +22,9 @@ fi
 echo "Searching for: $SEARCH"
 echo ""
 
-# Hardcoded common regions
+# Hardcoded common regions. City codes were checked on 2026-12-22 against
+# https://yandex.ru/pogoda/<id>, which redirects to the city page. The codes of
+# the Southern and Far Eastern districts are left out until they are checked.
 REGIONS="
 225|Россия
 159|Казахстан
@@ -33,11 +35,9 @@ REGIONS="
 40|Приволжский ФО
 52|Уральский ФО
 59|Сибирский ФО
-73|Южный ФО
-26|Дальневосточный ФО
 1|Москва и область
 213|Москва
-10716|Московская область
+10716|Балашиха (город, Московская область)
 2|Санкт-Петербург
 54|Екатеринбург
 65|Новосибирск
@@ -49,11 +49,11 @@ REGIONS="
 172|Уфа
 56|Челябинск
 66|Омск
-11|Пермь
-14|Воронеж
+50|Пермь
+193|Воронеж
 38|Волгоград
-37|Саратов
-195|Тюмень
+194|Саратов
+55|Тюмень
 "
 
 # Search (case-insensitive)
