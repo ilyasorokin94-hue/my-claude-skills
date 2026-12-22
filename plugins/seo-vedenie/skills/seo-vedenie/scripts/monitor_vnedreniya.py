@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""Монитор внедрения: каждый день сверяет страницы со снимком и ставит «Выложено».
+"""Монитор внедрения: сверяет страницы с прошлым снимком и ставит «Выложено».
 
-Ежедневный слой, без модели. Что смотрит:
+Скрипт без модели, запускается в начале каждого запроса по сайту. Что смотрит:
 - эталонные страницы (seo/etalon-url.tsv или список адресов);
 - страницы правок, которые стоят в ТЗ и ещё не выложены;
 - страницы пакетов на замере и их контрольные страницы (из журнала правок).
@@ -22,10 +22,15 @@
    журнал «Выложено» (дата из отметки проекта в ТЗ или «не позже» дня
    сверки), «Кто поставил «Выложено»» и статус «выложена».
    Сошлись не все: «внесено иначе или частично», смотрит человек.
-   Признаков нет: строка «без признаков», смотрит человек.
+   Признаков нет: строка «без признаков», смотрит человек. В заголовке
+   правки нет одного адреса страницы: «не проверено», карточку дописать.
+Сайт не отвечает почти целиком (90 % страниц и больше) или ни одной страницы не
+открывали (нет адреса сайта, списка страниц и правок с адресом): снимок не
+сохраняется и журнал не трогается, иначе следующий запрос сравнил бы сайт со
+сбоем сети или с пустотой.
 
-Код возврата: 0 спокойно, 3 есть красное или инцидент (повод для
-уведомления), 2 ошибка вызова.
+Код возврата: 0 спокойно, 3 есть красное или инцидент либо сайт не проверен
+(сказать руководителю первой строкой ответа), 2 ошибка вызова.
 
 Примеры:
   python monitor_vnedreniya.py --baza <база клиники> --zapisat
@@ -53,6 +58,8 @@ KRASNOE, INCIDENT, ZHELTOE, SVEDENIYA = "красное", "инцидент", "�
 PORYADOK = {KRASNOE: 0, INCIDENT: 1, ZHELTOE: 2, SVEDENIYA: 3}
 SNIMOK = re.compile(r"^(\d{4}-\d{2}-\d{2})\.tsv$")
 DATA_OTMETKI = re.compile(r"выложено\s+(\d{4}-\d{2}-\d{2})", re.I)
+SAYT_MOLCHIT = 0.9  # такая доля страниц без ответа: сайт отсюда не открывается, снимка нет
+BEZ_ADRESA = "в заголовке правки нет одного адреса страницы: допиши карточку (модуль 03, «Карточки старого образца»)"
 
 
 def _soderzhanie(pole):
@@ -70,10 +77,6 @@ def sayt_iz_profilya(seo):
             if m:
                 return m.group(0)
     return ""
-
-
-def adresa(tekst):
-    return [a.rstrip(".") for a in sroki_zamerov.ADRES.findall(tekst or "") if len(a) > 1 or a == "/"]
 
 
 def priznaki_pravki(pravka, seo):
@@ -102,25 +105,32 @@ def sobrat(pravki, sost, segodnya):
         if s["paket"]:
             otkrytye_pakety.add(s["paket"])
         if s["otkryta_s"] and s["otkryta_s"] > segodnya:
-            for a in [s["stranica"]] + adresa(sroki_zamerov.pole(p, "Страницы пакета")):
+            for a in s["adresa"] + sroki_zamerov.adresa_iz(sroki_zamerov.pole(p, "Страницы пакета")):
                 k = tablicy.klyuch_adresa(a)
                 na_zamere[k] = {"url": a, "do": max(na_zamere.get(k, {}).get("do", s["otkryta_s"]), s["otkryta_s"]),
                                 "paket": s["paket"] or s["nomer"]}
     for p, s in zip(pravki, sost):
         if s["paket"] in otkrytye_pakety:
             tekst = sroki_zamerov.pole(p, "Контрольные страницы") or sroki_zamerov.pole(p, "Контрольные URL")
-            for a in adresa(tekst):
+            for a in sroki_zamerov.adresa_iz(tekst):
                 kontrol.setdefault(tablicy.klyuch_adresa(a), {"url": a, "paket": s["paket"]})
     return v_tz, na_zamere, kontrol
 
 
+def _nepolnyy(snimok):
+    """Сводка снимка говорит «обход неполный». Сводки нет или она не читается: снимок годен."""
+    try:
+        return bool(json.loads(snimok.with_suffix(".json").read_text(encoding="utf-8")).get("obhod_nepolnyy"))
+    except (OSError, ValueError, AttributeError):
+        return False
+
+
 def proshlyy_snimok(papka, segodnya):
-    luchshiy = None
-    for f in Path(papka).glob("*.tsv"):
-        m = SNIMOK.match(f.name)
-        if m and m.group(1) < segodnya.isoformat() and (luchshiy is None or f.name > luchshiy.name):
-            luchshiy = f
-    return luchshiy
+    """Последний снимок до сегодняшнего. Неполный обход берём, только если полного нет: в нём сбой, а не сайт."""
+    snimki = sorted((f for f in Path(papka).glob("*.tsv")
+                     if SNIMOK.match(f.name) and SNIMOK.match(f.name).group(1) < segodnya.isoformat()),
+                    key=lambda f: f.name, reverse=True)
+    return next((f for f in snimki if not _nepolnyy(f)), snimki[0] if snimki else None)
 
 
 def klassificirovat(izm, v_tz_po_klyuchu, top5, kontrol, na_zamere):
@@ -193,8 +203,9 @@ def zapusk(a, proverit=sverka_stranic.proverit):
                 sayt = re.match(r"^https?://[^/]+", u).group(0)
     v_tz_po_klyuchu = {}
     for p, s in v_tz:
-        dobavit(s["stranica"], "ТЗ " + s["nomer"])
-        v_tz_po_klyuchu.setdefault(tablicy.klyuch_adresa(s["stranica"]), []).append(s["nomer"])
+        if s["adres"]:
+            dobavit(s["adres"], "ТЗ " + s["nomer"])
+            v_tz_po_klyuchu.setdefault(tablicy.klyuch_adresa(s["adres"]), []).append(s["nomer"])
     for k, z in na_zamere.items():
         dobavit(z["url"], "пакет " + z["paket"])
     for k, z in kontrol.items():
@@ -218,6 +229,23 @@ def zapusk(a, proverit=sverka_stranic.proverit):
         s["url"] = z["url"]
         stroki.append(s)
         po_klyuchu[tablicy.klyuch_adresa(z["url"])] = s
+
+    if not stroki:
+        print("Ни одной страницы не открывали, снимка нет: %s." % (
+            "неизвестен адрес сайта" if bez_sayta else
+            "в журнале нет правок с адресом страницы, списка страниц тоже нет. Дай его: --etalon <файл с адресами>"))
+        for _, s in v_tz:
+            if not s["adres"]:
+                print("Не проверено: %s %s | %s" % (s["nomer"], s["stranica"], BEZ_ADRESA))
+        return 3
+
+    dolya, nepolnyy = sverka_stranic.obhod_nepolnyy(stroki)
+    if dolya >= SAYT_MOLCHIT:
+        print("Сайт с этого компьютера не открывается: без ответа %.0f%% страниц из %d. Снимок не сохранён, журнал не "
+              "тронут." % (100 * dolya, len(stroki)))
+        print("Проверь сайт с другого компьютера или из браузера. Там открывается: сверку сделать там. "
+              "Не открывается нигде: это красное, руководителю сразу.")
+        return 3
 
     papka.mkdir(parents=True, exist_ok=True)
     put_snimka = papka / ("%s.tsv" % segodnya.isoformat())
@@ -253,7 +281,7 @@ def zapusk(a, proverit=sverka_stranic.proverit):
     izmeneniya = []
     for p, s in v_tz:
         tekst, otkuda, otmetka = priznaki_pravki(p, seo)
-        stranica = po_klyuchu.get(tablicy.klyuch_adresa(s["stranica"]))
+        stranica = po_klyuchu.get(tablicy.klyuch_adresa(s["adres"])) if s["adres"] else None
         zapis = {"nomer": s["nomer"], "stranica": s["stranica"], "zhdet_dney": s["zhdet_dney"], "otkuda": otkuda}
         if not tekst:
             bez_priznakov.append(zapis)
@@ -264,7 +292,7 @@ def zapusk(a, proverit=sverka_stranic.proverit):
             bez_priznakov.append(zapis)
             continue
         if stranica is None:
-            zapis["prichina"] = "страница не снята (нет адреса сайта или лимит --max)"
+            zapis["prichina"] = "страница не снята (нет адреса сайта или лимит --max)" if s["adres"] else BEZ_ADRESA
             ne_otkrylis.append(zapis)
             continue
         itogi = pr.proverit(spisok_pr, stranica)
@@ -291,7 +319,6 @@ def zapusk(a, proverit=sverka_stranic.proverit):
     if a.zapisat and izmeneniya and put_zhurnala.exists():
         zapisano = zhurnal.zapisat_fayl(put_zhurnala, izmeneniya)
 
-    dolya, nepolnyy = sverka_stranic.obhod_nepolnyy(stroki)
     schet = {u: sum(1 for x in drejf if x["uroven"] == u) for u in PORYADOK}
     svodka = {
         "data": segodnya.isoformat(), "stranic": len(stroki), "etalon": len(etalon),
@@ -307,7 +334,7 @@ def zapusk(a, proverit=sverka_stranic.proverit):
 
     print("Монитор внедрения, %s: страниц %d (эталон %d, правок в ТЗ %d, страниц на замере %d, контрольных %d)%s." % (
         segodnya.isoformat(), len(stroki), len(etalon), len(v_tz), len(na_zamere), len(kontrol),
-        "" if prev else "; прошлого снимка нет, дрейф с завтрашнего дня"))
+        "" if prev else "; прошлого снимка нет, сравнивать начнём со следующего запроса"))
     if nepolnyy:
         print("Обход неполный: %.0f%% страниц без ответа. Дрейф по кодам может быть сбоем сети, повторить." % (100 * dolya))
     print("Красное %d | инциденты %d | жёлтое %d | выложено сейчас %d | внесено иначе %d | ждут выкладки %d | без признаков %d" % (
@@ -344,7 +371,7 @@ def main(argv=None, proverit=sverka_stranic.proverit):
             potok.reconfigure(encoding="utf-8")
         except (AttributeError, ValueError):
             pass
-    ap = argparse.ArgumentParser(description="Ежедневный монитор внедрения правок и дрейфа страниц (только чтение сайта).")
+    ap = argparse.ArgumentParser(description="Монитор внедрения правок и дрейфа страниц (только чтение сайта).")
     ap.add_argument("--baza", help="папка базы клиники (в ней seo/)")
     ap.add_argument("--zhurnal", help="журнал правок (по умолчанию <база>/seo/zhurnal-pravok.md)")
     ap.add_argument("--etalon", help="эталонные адреса: TSV со столбцом url или список (по умолчанию <база>/seo/etalon-url.tsv)")

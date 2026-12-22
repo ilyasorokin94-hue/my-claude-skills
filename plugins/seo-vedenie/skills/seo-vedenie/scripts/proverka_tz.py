@@ -9,8 +9,9 @@
 2. Условие отката: записано до выкладки (ТЗ, правка или карточка пакета).
 3. Контрольные страницы: адреса в карточке пакета или в правке; меньше
    трёх: флаг (суд пакета даст «мало данных»), нет: не проходит.
-4. Правка в журнале и «Цифра «до»»: без них замер не с чем сравнить
-   (О-28); «Тип и срок» не записан: флаг (сроки по умолчанию).
+4. Правка в журнале, один адрес страницы в её заголовке и «Цифра «до»»:
+   без них правку не найдут скрипты и замер не с чем сравнить (О-28);
+   «Тип и срок» не записан: флаг (сроки по умолчанию).
 5. Окна: две правки на одну страницу или на одну группу запросов и
    поисковик в одном окне (в этом ТЗ, кроме правок одного пакета, или
    против открытого окна в журнале); правка страницы пакета до даты
@@ -26,7 +27,8 @@
 Ремонт (раздел «Срочный ремонт» или «Тип и срок: ремонт») не судится
 замером: пункты 2–3 и окна для него «не применимо».
 
-Код возврата 3, если хоть один пункт не проходит: ТЗ возвращается автору.
+Код возврата 3, если хоть один пункт не проходит или в файле не распознано ни
+одной правки (тогда ничего и не проверено): ТЗ возвращается автору.
 
 Примеры:
   python proverka_tz.py <база>/seo/razbory/2026-12-14/tz.md
@@ -72,10 +74,6 @@ def pole_punkta(punkt, pravka, imya):
     return znach
 
 
-def adresa(tekst):
-    return [a.rstrip(".") for a in sroki_zamerov.ADRES.findall(tekst or "") if len(a) > 1 or a == "/"]
-
-
 def gruppa(pravka):
     """«Группа и поиск» правки -> (группа, поисковики) или None."""
     if pravka is None:
@@ -109,9 +107,8 @@ def otkrytye_okna(pravki, sost, segodnya, svoi):
         else:
             continue
         metka = "%s%s %s" % (s["nomer"], " (" + s["paket"] + ")" if s["paket"] else "", pochemu)
-        for a in [s["stranica"]] + adresa(sroki_zamerov.pole(p, "Страницы пакета")):
-            if tablicy.klyuch_adresa(a):
-                stranicy.setdefault(tablicy.klyuch_adresa(a), []).append((metka, s["paket"]))
+        for a in s["adresa"] + sroki_zamerov.adresa_iz(sroki_zamerov.pole(p, "Страницы пакета")):
+            stranicy.setdefault(tablicy.klyuch_adresa(a), []).append((metka, s["paket"]))
         g = gruppa(p)
         if g:
             for pk in g[1]:
@@ -121,7 +118,7 @@ def otkrytye_okna(pravki, sost, segodnya, svoi):
     for p, s in zip(pravki, sost):
         if s["paket"] in pakety_otkryty:
             tekst = sroki_zamerov.pole(p, "Контрольные страницы") or sroki_zamerov.pole(p, "Контрольные URL")
-            for a in adresa(tekst):
+            for a in sroki_zamerov.adresa_iz(tekst):
                 kontrol.setdefault(tablicy.klyuch_adresa(a), s["paket"])
     return stranicy, gruppy, kontrol
 
@@ -130,8 +127,16 @@ def proverit_punkt(punkt, pravka, ctx):
     """Один пункт ТЗ -> список гейтов."""
     g = []
     remont = punkt["vid"] == "remont" or "ремонт" in pole_punkta(punkt, pravka, "Тип и срок").lower()
-    stranica = punkt["adres"] or (pravka and sroki_zamerov.sostoyanie(pravka, ctx["segodnya"])["stranica"]) or ""
+    v_zhurnale = sroki_zamerov.adres_zagolovka(pravka["nazvanie"]) if pravka else ""
+    stranica = punkt["adres"] or v_zhurnale
     klyuch = tablicy.klyuch_adresa(stranica)
+    if remont and not stranica:
+        g.append(_g(NE_PRIMENIMO, "адрес страницы", "ремонт без страницы"))
+    elif not stranica or (pravka and not v_zhurnale and not remont):
+        g.append(_g(NE_PROHODIT, "адрес страницы", "в заголовке %s нет одного адреса страницы: монитор и замер правку не найдут"
+                    % ("правки %s в журнале" % pravka["nomer"] if stranica else "пункта")))
+    else:
+        g.append(_g(PROHODIT, "адрес страницы", stranica))
 
     tekst_pr = pole_punkta(punkt, pravka, "Признаки")
     if not tekst_pr:
@@ -175,7 +180,7 @@ def proverit_punkt(punkt, pravka, ctx):
         g.append(_g(PROHODIT if otkat else NE_PROHODIT, "условие отката",
                     otkat[:160] if otkat else "не записано: записывается до выкладки"))
         kontr = pole_punkta(punkt, pravka, "Контрольные страницы") or pole_punkta(punkt, pravka, "Контрольные URL")
-        n = len(set(tablicy.klyuch_adresa(a) for a in adresa(kontr)))
+        n = len(set(tablicy.klyuch_adresa(a) for a in sroki_zamerov.adresa_iz(kontr)))
         if n >= zamer.MIN_KONTROL:
             g.append(_g(PROHODIT, "контрольные страницы", "%d адресов" % n))
         elif n:
@@ -203,7 +208,7 @@ def proverit_punkt(punkt, pravka, ctx):
                 continue
             dp = ctx["pravki"].get(drugoy["pravka"])
             odin_paket = bool(pravka and dp and pravka.get("paket") and pravka.get("paket") == dp.get("paket"))
-            d_klyuch = tablicy.klyuch_adresa(drugoy["adres"] or (dp and dp["nazvanie"].split("·")[0]) or "")
+            d_klyuch = tablicy.klyuch_adresa(drugoy["adres"] or (sroki_zamerov.adres_zagolovka(dp["nazvanie"]) if dp else ""))
             if d_klyuch and d_klyuch == klyuch and not odin_paket:
                 konflikty.append("ещё одна правка этой страницы в ТЗ: %s" % (drugoy["pravka"] or drugoy["zagolovok"][:40]))
             elif gr and not odin_paket and gruppa(dp) and gruppa(dp)[0] == gr[0] and set(gruppa(dp)[1]) & set(gr[1]):
@@ -313,7 +318,7 @@ def main(argv=None):
     ne_prohodyat = [r for r in rez if any(x["uroven"] == NE_PROHODIT for x in r["geyty"])]
     if a.json:
         print(json.dumps({"tz": str(put_tz), "zhurnal": str(put_zh), "punkty": rez,
-                          "ne_prohodyat": len(ne_prohodyat)}, ensure_ascii=False, indent=1))
+                          "ne_prohodyat": len(ne_prohodyat), "ne_raspoznano": not rez}, ensure_ascii=False, indent=1))
     else:
         if not put_zh.exists():
             print("Журнала %s нет: правки и окна не проверены." % put_zh)
@@ -327,8 +332,9 @@ def main(argv=None):
         if ne_prohodyat:
             print("ТЗ не уходит проекту: поправить пункты выше (модуль 04, «Перед тем как отдать»).")
         elif not rez:
-            print("Пунктов правок не найдено (заголовки «## Правка N · П-N · /адрес/»).")
-    return 3 if ne_prohodyat else 0
+            print("ТЗ не проверено: ни одной правки не распознано. Нужны заголовки «## Правка N · П-N · /адрес/» "
+                  "или «## Срочный ремонт» (shablony/tz.md).")
+    return 3 if ne_prohodyat or not rez else 0
 
 
 if __name__ == "__main__":

@@ -2,7 +2,7 @@
 
 Выгрузки кабинетов называют одно и то же по-разному: clicks и kliki,
 impressions и shows, page, url и text. Здесь один способ их читать, чтобы
-скрипты ежедневного слоя и замера не держали каждый свой.
+скрипты без модели и замера не держали каждый свой.
 """
 import csv
 import re
@@ -131,6 +131,8 @@ def adresa_iz_spiska(put):
         if k:
             return [r[k] for r in ryady if r.get(k)], ryady, k
     adresa = [s.strip() for s in tekst.splitlines() if s.strip() and not s.strip().startswith("#")]
+    if adresa and adresa[0].lower() in SINONIMY["url"]:  # один столбец с шапкой «url»
+        adresa = adresa[1:]
     return adresa, [], None
 
 

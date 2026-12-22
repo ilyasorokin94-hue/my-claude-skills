@@ -10,8 +10,11 @@
             причина. Статус определяется по файлу, коду возврата и выводу
             скрипта (лог): ок, неполно, пусто, не загружены, нет доступа,
             ошибка, нет файла, пропущено.
-  proverit  «Статус данных» по manifest.json. Код возврата 0, если все
-            разделы «ок», и 3, если нет: такие цифры в отчёт не идут нулём.
+  proverit  «Статус данных» по manifest.json и «Сверка с итогом кабинета»:
+            показы по страницам против показов всего сайта за те же дни. Код
+            возврата 0, если все разделы «ок» и сверка сошлась, и 3, если
+            нет: такие цифры в отчёт не идут нулём, а при расхождении выводов
+            по страницам и запросам Яндекса нет.
   arhiv     сложить выгрузки папки в архив клиники (по умолчанию
             seo/dannye/arhiv/ рядом с папкой). Дневные ряды склеиваются в
             один длинный ряд, остальное ложится копией с периодом. Правки
@@ -55,7 +58,12 @@ DATA_ISO = re.compile(r"^\d{4}-\d{2}-\d{2}")
 IMYA_DATY = {"date", "дата", "day", "день", "data"}
 ZAPAS_DNEY = 3          # конец данных отстаёт от конца периода больше чем на 3 дня: неполно
 OKNO_PEREPISI = 14      # кабинет догружает и правит последние дни: перевыгружаем 14 дней
+PROPUSK_DNEY = 3        # нет трёх дней подряд и больше: пропуск между выгрузками, а не ноль
 POROG_PEREPISI = 0.10   # день из прошлой выгрузки сдвинулся больше чем на 10%: правка задним числом
+SAYT_PO_DNYAM = "yandex-zaprosy-po-dnyam"      # весь сайт: столбец shows
+STRANICY_PO_DNYAM = "yandex-stranicy-po-dnyam"  # каждая страница: столбец impressions
+STRANICY_SUMMY = "yandex-stranicy-14dn"         # та же выгрузка суммами: её читает разбор
+SVERKA_OT, SVERKA_DO = 0.7, 1.3                 # доля показов по страницам от показов сайта
 
 
 def _seychas():
@@ -169,7 +177,8 @@ def opredelit_status(fayl_put, log_tekst, kod, host_status, s, po, vid):
             rez.update(status="pusto", prichina="скрипт ничего не вывел")
     else:
         rez = ocenit_fayl(fayl_put, s, po)
-        if oshibka and rez["status"] in ("net_fayla", "pusto"):
+        # сводка текстом при сбое не пустая: в файле лежит сама ошибка
+        if oshibka and (rez["status"] in ("net_fayla", "pusto") or vid == "tekst" and kod not in (None, 0)):
             rez.update(status="oshibka", prichina=pervaya_stroka(OSHIBKA, log_tekst or "") or "код возврата %s" % kod)
     if host_ne_zagruzhen:
         if vid == "tekst" or rez["status"] in ("pusto", "net_fayla", "oshibka"):
@@ -239,6 +248,55 @@ def tablica_statusa(manifest):
     return "\n".join(stroki)
 
 
+def _summy(put, stolbec):
+    """Выгрузка -> ({дата: сумма столбца}, общая сумма). Нет столбца или даты: пустой словарь."""
+    zagolovok, stroki = prochitat_tablicu(put)
+    if stolbec not in zagolovok:
+        return {}, None
+    i, j = kolonka_daty(zagolovok, stroki), zagolovok.index(stolbec)
+    po_dnyam, vsego = {}, 0.0
+    for r in stroki:
+        x = chislo(r[j]) if j < len(r) else None
+        if x is None:
+            continue
+        vsego += x
+        d = _data(r[i]) if i is not None and i < len(r) else None
+        if d:
+            po_dnyam[d] = po_dnyam.get(d, 0.0) + x
+    return po_dnyam, vsego
+
+
+def sverka_s_itogom(papka, razdely):
+    """Показы по страницам против показов всего сайта за те же дни -> (строка, сошлось: да, нет или None).
+
+    Ловит число не за тот срок: скрипт однажды отдавал один день из 14, и это не было видно.
+    """
+    fayly = {r.get("razdel"): Path(papka) / r["fayl"] for r in razdely
+             if r.get("fayl") and r.get("status") in ("ok", "nepolno") and (Path(papka) / r["fayl"]).exists()}
+    if STRANICY_PO_DNYAM not in fayly and STRANICY_SUMMY not in fayly:
+        return None, None
+    if SAYT_PO_DNYAM not in fayly or STRANICY_PO_DNYAM not in fayly:
+        net = SAYT_PO_DNYAM if SAYT_PO_DNYAM not in fayly else STRANICY_PO_DNYAM
+        return "не с чем сверить, нет раздела %s: первое число по страницам сверь с кабинетом глазами" % net, None
+    sayt, _ = _summy(fayly[SAYT_PO_DNYAM], "shows")
+    stranicy, po_dnyam = _summy(fayly[STRANICY_PO_DNYAM], "impressions")
+    obshchie = sorted(set(sayt) & set(stranicy))
+    itog = sum(sayt[d] for d in obshchie)
+    if not obshchie or not itog:
+        return "не с чем сверить: общих дней с показами нет", None
+    chislo_stranic = sum(stranicy[d] for d in obshchie)
+    doli = [chislo_stranic / itog]
+    tekst = "показы по страницам %d, весь сайт за те же дни %d (дней %d, %s..%s): %d%%" % (
+        chislo_stranic, itog, len(obshchie), obshchie[0].isoformat(), obshchie[-1].isoformat(), round(100 * doli[0]))
+    summy = _summy(fayly[STRANICY_SUMMY], "impressions")[1] if STRANICY_SUMMY in fayly else None
+    if summy is not None and po_dnyam:
+        doli.append(summy / po_dnyam)
+        if not SVERKA_OT <= doli[1] <= SVERKA_DO:
+            tekst += "; таблица сумм %d, а по дням за тот же срок %d" % (summy, po_dnyam)
+    soshlos = all(SVERKA_OT <= x <= SVERKA_DO for x in doli)
+    return tekst + (", сходится" if soshlos else ", РАСХОДИТСЯ"), soshlos
+
+
 def cmd_proverit(a):
     papka = Path(a.papka)
     if not (papka / MANIFEST).exists():
@@ -252,11 +310,15 @@ def cmd_proverit(a):
     for r in razdely:
         schet[r.get("status")] = schet.get(r.get("status"), 0) + 1
     print("\nИтог: " + ", ".join("%s %d" % (STATUSY.get(k, k), v) for k, v in sorted(schet.items())))
+    sverka, soshlos = sverka_s_itogom(papka, razdely)
+    if sverka:
+        print("Сверка с итогом кабинета: %s." % sverka)
+    if soshlos is False:
+        print("Выводов по страницам и запросам Яндекса нет, пока не найдена причина: сверь одно число с кабинетом глазами.")
     ne_ok = [r for r in razdely if r.get("status") != "ok"]
     if ne_ok:
         print("Что не «ок», в отчёт в «Чего не было» с причиной; цифры этих разделов не писать нулём.")
-        return 3
-    return 0
+    return 3 if ne_ok or soshlos is False else 0
 
 
 def papka_arhiva(papka, yavno):
@@ -314,6 +376,13 @@ def skleit_ryad(novyy_put, arhiv_put):
     return novyh, perepis
 
 
+def propuski_ryada(daty):
+    """Дыры в ряду -> [«первый пропущенный день..последний»]: столько дней подряд нет ни одной строки."""
+    dni = sorted(set(daty))
+    return ["%s..%s" % ((a + timedelta(days=1)).isoformat(), (b - timedelta(days=1)).isoformat())
+            for a, b in zip(dni, dni[1:]) if (b - a).days - 1 >= PROPUSK_DNEY]
+
+
 def _hesh(put):
     return hashlib.sha256(Path(put).read_bytes()).hexdigest()
 
@@ -353,11 +422,13 @@ def cmd_arhiv(a):
             zg, vse = prochitat_tablicu(cel)
             i = kolonka_daty(zg, vse)
             daty = sorted(d for d in (_data(x[i]) for x in vse) if d)
-            zap.update(fayl=cel.name, vid="ryad", strok=len(vse),
+            dyry = propuski_ryada(daty)
+            zap.update(fayl=cel.name, vid="ryad", strok=len(vse), propuski=dyry,
                        pervaya_data=daty[0].isoformat() if daty else None,
                        poslednyaya_data=daty[-1].isoformat() if daty else None, obnovlen=_seychas())
             itogi.append("%s: ряд %s, +%d новых строк, всего %d (%s..%s)" % (
-                r["razdel"], cel.name, novyh, len(vse), zap["pervaya_data"], zap["poslednyaya_data"]))
+                r["razdel"], cel.name, novyh, len(vse), zap["pervaya_data"], zap["poslednyaya_data"]) +
+                ("; нет дней %s: это «неизвестно», а не ноль" % ", ".join(dyry[-3:]) if dyry else ""))
             if perepis:
                 trevogi.append("%s: дни из прошлых выгрузок сдвинулись больше чем на 10%%: %s" % (
                     r["razdel"], "; ".join(perepis[:5]) + (" …" if len(perepis) > 5 else "")))

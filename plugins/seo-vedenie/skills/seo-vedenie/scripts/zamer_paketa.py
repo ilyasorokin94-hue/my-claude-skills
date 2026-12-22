@@ -13,17 +13,21 @@
 - вердикт lib/zamer.py sud_paketa: рост, падение, шум (не отличить от
   шума), мало данных (меньше 100 кликов и 1000 показов или меньше трёх
   контрольных), не измеримо (событие в окне, значимое плацебо), нет данных
-  (ряд не покрывает окно: неизвестно, а не ноль);
+  (ряд не покрывает окно или в нём пропущены дни между двумя выгрузками:
+  неизвестно, а не ноль);
 - условие отката по умолчанию (T5-10): цифра пакета на треть ниже «до» при
   |z| ≥ 2. Своё условие из журнала печатается рядом для человека.
 
 «Сбылось / не сбылось» решает сравнение с прогнозом журнала: его делает
-модель по этому файлу, скрипт его не угадывает.
+модель по этому файлу, скрипт его не угадывает. Открытые правки, у которых
+поле «Пакет» пустое, скрипт не судит и перечисляет в конце.
 
 Дневные ряды: TSV или CSV со столбцами дата, страница, клики, показы и, если
-есть, позиция и запрос (Search Console: gsc.py perf --dims date,page;
-Яндекс: расширенная выгрузка Вебмастера по страницам и дням). Запрос в
-ряду есть: брендовые строки убираются масками --brend.
+есть, позиция и запрос. Google: gsc.py perf --dims date,page. Яндекс: архив
+клиники (seo/dannye/arhiv/yandex-stranicy-po-dnyam.tsv, копится сбором), а за
+дни, которых в архиве нет, расширенная выгрузка Вебмастера (search_export.sh).
+Рядов можно дать несколько: день страницы, который есть в двух файлах, берётся
+из первого. Запрос в ряду есть: брендовые строки убираются масками --brend.
 
 Выход: seo/zamery/PK-N_D28.json со всеми цифрами, окнами и файлами; с
 --zapisat строка в поле D+N журнала (карточка пакета и правки, где в поле
@@ -51,12 +55,18 @@ SLOVA = {"rost": "рост", "padenie": "падение", "shum": "шум (не 
          "ne_izmerimo": "не измеримо", "net_dannyh": "нет данных", "zhdem_robota": "ждём робота", "rano": "рано"}
 ITOGOVYE = ("rost", "padenie", "shum", "malo_dannyh", "ne_izmerimo")  # такие пишутся в журнал
 OTKAT_DOLYA = 1 / 3
+DYRA_DNEY = 3  # столько дней подряд без единой строки: пропуск между выгрузками, а не ноль
+DOGRUZIT = {"Яндекс": "search_export.sh отдаёт прошлые даты", "Google": "gsc.py perf --dims date,page отдаёт прошлые даты"}
 
 
 def zagruzit(faily, maski):
-    """Дневные ряды -> (строки (дата, ключ страницы, клики, показы, позиция), (первая дата, последняя), замечания)."""
-    stroki, daty, zam = [], [], []
-    for put in faily or []:
+    """Дневные ряды -> (строки, покрытие, замечания).
+
+    Строка: (дата, ключ страницы, клики, показы, позиция). Покрытие: по каждому
+    файлу (его даты, его страницы); пустой список: рядов нет.
+    """
+    stroki, pokrytie, zam, vzyato = [], [], [], {}
+    for nomer, put in enumerate(faily or []):
         zag, ryady = tablicy.prochitat(put)
         k_d, k_u = tablicy.kolonka(zag, "data"), tablicy.kolonka(zag, "url", ryady)
         k_k, k_p = tablicy.kolonka(zag, "kliki"), tablicy.kolonka(zag, "pokazy")
@@ -64,24 +74,59 @@ def zagruzit(faily, maski):
         if not k_d or not k_u:
             zam.append("%s: нет столбца даты или страницы, нужен дневной ряд «дата × страница»" % put)
             continue
-        ubrano = 0
+        ubrano = povtor = 0
+        daty, stranicy = set(), set()
         for r in ryady:
             d = tablicy.data_iz(r.get(k_d, ""))
             if not d:
                 continue
-            daty.append(d)
+            k = tablicy.klyuch_adresa(r.get(k_u, ""))
+            daty.add(d)
+            stranicy.add(k)
+            if vzyato.setdefault((d, k), nomer) != nomer:
+                povtor += 1  # этот день страницы уже взят из файла выше: второй раз не складываем
+                continue
             if k_z and maski and zamer.brend(r.get(k_z, ""), maski):
                 ubrano += 1
                 continue
-            stroki.append((d, tablicy.klyuch_adresa(r.get(k_u, "")),
+            stroki.append((d, k,
                            tablicy.chislo(r.get(k_k)) if k_k else None,
                            tablicy.chislo(r.get(k_p)) if k_p else None,
                            tablicy.chislo(r.get(k_poz)) if k_poz else None))
+        if daty:
+            pokrytie.append((daty, stranicy))
+        if povtor:
+            zam.append("%s: строк уже есть в рядах выше: %d, второй раз не считаем" % (put, povtor))
         if k_z and maski:
             zam.append("%s: брендовых строк убрано %d" % (put, ubrano))
         elif not k_z:
             zam.append("%s: запросов в ряду нет, бренд не отделён (ряд по страницам)" % put)
-    return stroki, ((min(daty), max(daty)) if daty else None), zam
+    return stroki, pokrytie, zam
+
+
+def propuski(pokrytie, klyuchi, *okna):
+    """Дни окон, за которые ряда нет -> ([(первый день, последний, сколько страниц)], коротких пропусков в днях).
+
+    Страницы нет ни в одном файле: показов у неё не было, смотрим общие дни.
+    """
+    dlinnye, korotkie = {}, set()
+    vse_dni = set().union(*(d for d, _ in pokrytie)) if pokrytie else set()
+    for k in klyuchi:
+        dni = set().union(*(d for d, st in pokrytie if k in st)) or vse_dni
+        for s, po in okna:
+            podryad, d = [], s
+            while d <= po + timedelta(days=1):
+                if d <= po and d not in dni:
+                    podryad.append(d)
+                elif podryad:
+                    if len(podryad) >= DYRA_DNEY:
+                        kray = (podryad[0], podryad[-1])
+                        dlinnye[kray] = dlinnye.get(kray, 0) + 1
+                    else:
+                        korotkie.update(podryad)
+                    podryad = []
+                d += timedelta(days=1)
+    return [(s, po, n) for (s, po), n in sorted(dlinnye.items())], sorted(korotkie)
 
 
 def summy(stroki, klyuchi, okno):
@@ -136,6 +181,10 @@ def otkat_po_umolchaniyu(sud):
 def sudit(paket, pk, n, segodnya, dannye, sobytiya_faily):
     """Один пакет, один поисковик, один срок -> словарь с вердиктом."""
     rez = {"poiskovik": pk, "srok": n, "kod": None, "vyvod": None}
+    if not paket["klyuchi"]:
+        rez.update(kod="net_dannyh", prichina="у пакета нет ни одного адреса страницы: допиши заголовки правок "
+                                              "или «Страницы пакета»")
+        return rez
     nachalo = paket["robot"].get(pk)
     if nachalo is None:
         rez.update(kod="zhdem_robota", prichina="нет даты «робот увидел» у всех правок пакета (%s)" % pk)
@@ -150,23 +199,35 @@ def sudit(paket, pk, n, segodnya, dannye, sobytiya_faily):
     okno = zamer.okna(nachalo, dney, paket["vylozheno"])
     placebo = zamer.okno_placebo(okno)
     rez["okna"] = {"do": okno["do"], "posle": okno["posle"], "placebo_do": placebo["do"], "placebo_posle": placebo["posle"]}
-    stroki, pokrytie, zam = dannye.get(pk, ([], None, []))
+    stroki, fayly_ryada, zam = dannye.get(pk, ([], [], []))
     rez["zamechaniya"] = list(zam)
-    if not pokrytie:
+    if not fayly_ryada:
         rez.update(kod="net_dannyh", prichina="нет дневного ряда по %s: неизвестно, а не ноль" % pk)
         return rez
+    pokrytie = (min(min(d) for d, _ in fayly_ryada), max(max(d) for d, _ in fayly_ryada))
     rez["pokrytie"] = pokrytie
     if pokrytie[0] > okno["do"][0] or pokrytie[1] < okno["posle"][1]:
         rez.update(kod="net_dannyh", prichina="ряд %s..%s не покрывает окна %s..%s: неизвестно, а не ноль" % (
             pokrytie[0], pokrytie[1], okno["do"][0], okno["posle"][1]))
         return rez
     k_p, k_k = paket["klyuchi"], paket["kontrol_klyuchi"]
+    dyry, korotkie = propuski(fayly_ryada, k_p | k_k, okno["do"], okno["posle"])
+    if dyry:
+        rez.update(kod="net_dannyh", prichina="в ряду нет дней %s: неизвестно, а не ноль. Догрузить: %s" % (
+            ", ".join("%s..%s (страниц %d)" % x for x in dyry[:4]) + (" …" if len(dyry) > 4 else ""), DOGRUZIT[pk]))
+        return rez
+    if korotkie:
+        rez["zamechaniya"].append("нет строк за отдельные дни (%d), посчитаны нулём: %s" % (
+            len(korotkie), ", ".join(d.isoformat() for d in korotkie[:5]) + (" …" if len(korotkie) > 5 else "")))
     p = {"do": summy(stroki, k_p, okno["do"]), "posle": summy(stroki, k_p, okno["posle"])}
     k = {"do": summy(stroki, k_k, okno["do"]), "posle": summy(stroki, k_k, okno["posle"])}
     pl = None
-    if pokrytie[0] <= placebo["do"][0]:
+    dyry = propuski(fayly_ryada, k_p | k_k, placebo["do"], placebo["posle"])[0]
+    if pokrytie[0] <= placebo["do"][0] and not dyry:
         pl = {"paket": {"do": summy(stroki, k_p, placebo["do"]), "posle": summy(stroki, k_p, placebo["posle"])},
               "kontrol": {"do": summy(stroki, k_k, placebo["do"]), "posle": summy(stroki, k_k, placebo["posle"])}}
+    elif dyry:
+        rez["zamechaniya"].append("плацебо не посчитано: в ряду нет дней %s..%s" % dyry[0][:2])
     else:
         rez["zamechaniya"].append("плацебо: ряд начинается %s, позже окна %s" % (pokrytie[0], placebo["do"][0]))
     sob = sobytiya_v_okne(sobytiya_faily, pk, okno["do"][0], okno["posle"][1], paket["nomer"])
@@ -228,8 +289,9 @@ def zapusk(a):
                                            "vylozheno": None, "robot": {}, "poiskoviki": [], "dni": s["dni"],
                                            "tip": s["tip"]})
         z["pravki"].append((p, s))
-        z["stranicy"] += [s["stranica"]] + monitor_adresa(sroki_zamerov.pole(p, "Страницы пакета"))
-        z["kontrol"] += monitor_adresa(sroki_zamerov.pole(p, "Контрольные страницы") or sroki_zamerov.pole(p, "Контрольные URL"))
+        z["stranicy"] += s["adresa"] + sroki_zamerov.adresa_iz(sroki_zamerov.pole(p, "Страницы пакета"))
+        z["kontrol"] += sroki_zamerov.adresa_iz(sroki_zamerov.pole(p, "Контрольные страницы") or
+                                                sroki_zamerov.pole(p, "Контрольные URL"))
         if s["vylozheno"]:
             z["vylozheno"] = min(z["vylozheno"] or s["vylozheno"], s["vylozheno"])
         for pk in s["poiskoviki"]:
@@ -242,8 +304,13 @@ def zapusk(a):
             daty = [s["robot"].get(pk) for s in nuzhen]
             z["robot"][pk] = max(daty) if nuzhen and all(daty) and len(nuzhen) == len(
                 [s for _, s in z["pravki"] if pk in s["poiskoviki"]]) else None
-        z["klyuchi"] = {tablicy.klyuch_adresa(u) for u in z["stranicy"] if u}
-        z["kontrol_klyuchi"] = {tablicy.klyuch_adresa(u) for u in z["kontrol"] if u} - z["klyuchi"]
+        z["klyuchi"] = {tablicy.klyuch_adresa(u) for u in z["stranicy"]}
+        z["kontrol_klyuchi"] = {tablicy.klyuch_adresa(u) for u in z["kontrol"]} - z["klyuchi"]
+
+    bez_paketa = [{"nomer": s["nomer"], "stranica": s["stranica"], "vylozheno": s["vylozheno"]}
+                  for p, s in zip(pravki, sost)
+                  if not a.paket and s["vylozheno"] and not s["zakryta"] and not s["bez_zamera"]
+                  and not p["polya"].get("Пакет", "").strip()]
 
     vse, izmeneniya, trevoga = [], [], False
     for nomer in sorted(pakety, key=lambda x: int(x.split("-")[1])):
@@ -284,11 +351,16 @@ def zapusk(a):
         zapisano = zhurnal.zapisat_fayl(put_zhurnala, izmeneniya)
 
     if a.json:
-        print(json.dumps({"segodnya": segodnya, "pakety": vse, "zapisano": zapisano}, ensure_ascii=False,
-                         indent=1, default=_json))
+        print(json.dumps({"segodnya": segodnya, "pakety": vse, "bez_paketa": bez_paketa, "zapisano": zapisano},
+                         ensure_ascii=False, indent=1, default=_json))
         return 3 if trevoga else 0
+    ne_sudim = ("Выложены, а поле «Пакет» пустое, их скрипт не судит: %s. Нужен вывод: заведи карточку ПК-N с "
+                "контрольными страницами (пакет бывает и из одной правки) и впиши номер в правки; не нужен: «Пакет: нет»." %
+                ", ".join("%s %s" % (z["nomer"], z["stranica"]) for z in bez_paketa)) if bez_paketa else ""
     if not vse:
         print("Пакетов для суда нет (нет правок с «Пакет: ПК-N» или все закрыты).")
+        if ne_sudim:
+            print(ne_sudim)
         return 0
     for zp in vse:
         print("%s, %s (тип: %s, выложено %s):" % (zp["paket"], zp["srok"], zp["tip"], zp["vylozheno"] or "?"))
@@ -322,11 +394,9 @@ def zapusk(a):
         print("журнал: " + s)
     if izmeneniya and not a.zapisat:
         print("Без --zapisat строки в журнал не записаны.")
+    if ne_sudim:
+        print(ne_sudim)
     return 3 if trevoga else 0
-
-
-def monitor_adresa(tekst):
-    return [x.rstrip(".") for x in sroki_zamerov.ADRES.findall(tekst or "") if len(x) > 1 or x == "/"]
 
 
 def zapisi_zhurnala(karta, pravki_paketa, n, pk, stroka, segodnya):

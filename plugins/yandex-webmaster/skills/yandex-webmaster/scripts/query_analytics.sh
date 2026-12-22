@@ -1,5 +1,7 @@
 #!/bin/sh
 # Advanced query analytics (POST endpoint, last 14 days)
+# The API returns every metric per day. Output is the total for the whole window
+# (position weighted by impressions, CTR in percent); daily rows are saved next to it.
 # Usage: query_analytics.sh --host <domain> --text-indicator QUERY|URL
 #        [--filter-text "..."] [--filter-impressions ">100"] [--filter-clicks "<50"]
 #        [--filter-position "<10"] [--filter-ctr ">0.05"] [--filter-demand ">1000"]
@@ -50,7 +52,10 @@ require_host
 
 TMPFILE="${WM_TMPDIR}/wm_qa_$$.json"
 TMPFILE2="${WM_TMPDIR}/wm_qa_parsed_$$.tsv"
-trap 'rm -f "$TMPFILE" "$TMPFILE2"' EXIT
+TMPOUT="${WM_TMPDIR}/wm_qa_out_$$.tsv"
+TMPDAILY="${WM_TMPDIR}/wm_qa_daily_$$.tsv"
+TMPINFO="${WM_TMPDIR}/wm_qa_info_$$.txt"
+trap 'rm -f "$TMPFILE" "$TMPFILE2" "$TMPOUT" "$TMPDAILY" "$TMPINFO"' EXIT
 
 # Build JSON request body
 _limit="${LIMIT:-500}"
@@ -120,17 +125,20 @@ fi
 
 _json="$_json}"
 
-# Compute cache path BEFORE API call
+# Compute cache path BEFORE API call.
+# The key is the whole request: another filter, region or limit is another file.
 _host_dir=$(cache_host_dir)
 mkdir -p "$_host_dir/queries"
-_hash=$(cache_key "analytics_${TEXT_INDICATOR}_${FILTER_TEXT}_${DEVICE_QA}")
+_hash=$(cache_key "analytics_period $_json")
 _out_file="$_host_dir/queries/analytics_${_hash}.tsv"
+_daily_file="$_host_dir/queries/daily_${_hash}.tsv"
 
 # TTL cache check (24h)
-if [ -z "$NO_CACHE" ] && cache_get_ttl "$_out_file" 1440; then
+if [ -z "$NO_CACHE" ] && [ -s "$_daily_file" ] && cache_get_ttl "$_out_file" 1440; then
     print_tsv_head "$_out_file" 30
     echo ""
     echo "(cached: $_out_file)"
+    echo "Daily rows: $_daily_file"
     exit 0
 fi
 
@@ -138,30 +146,86 @@ webmaster_post "/query-analytics/list" "$_json" > "$TMPFILE"
 
 _count=$(json_extract_number "$(cat "$TMPFILE")" "count")
 
-# Split response into one block per text_indicator, extract fields with sed
-# Each block contains: "value":"<text>", then "field":"<name>","value":<num> pairs
-tr -d '\n\r' < "$TMPFILE" | sed 's/"text_indicator"/\n"text_indicator"/g' > "$TMPFILE2"
+# One JSON object per line (an object starts with {"key":).
+# Each text indicator is followed by "statistics":[{"date":…,"field":…,"value":…},…],
+# one object per day and metric, so every day has to be read, not the first match.
+tr -d '\n\r' < "$TMPFILE" | LC_ALL=C sed 's/{\([[:space:]]*"[a-z_]*"[[:space:]]*:\)/\
+{\1/g' > "$TMPFILE2"
 
-echo "text	impressions	clicks	ctr	position	demand" > "$_out_file"
+if ! LC_ALL=C awk -v daily="$TMPDAILY" -v info="$TMPINFO" '
+function text_field(s, k,    r) {
+    if (!match(s, "\"" k "\"[ \t]*:[ \t]*\"([^\"\\\\]|\\\\.)*\"")) return ""
+    r = substr(s, RSTART, RLENGTH)
+    sub("^\"" k "\"[ \t]*:[ \t]*\"", "", r)
+    sub(/"$/, "", r)
+    gsub(/\\\//, "/", r); gsub(/\\"/, "\"", r); gsub(/\\[tnr]/, " ", r); gsub(/\\\\/, "\\", r)
+    return r
+}
+function num_field(s, k,    r) {
+    if (!match(s, "\"" k "\"[ \t]*:[ \t]*-?[0-9][0-9.eE+-]*")) return ""
+    r = substr(s, RSTART, RLENGTH)
+    sub(/^[^:]*:[ \t]*/, "", r)
+    return r + 0
+}
+function flush_text(    i, d, im, cl, dem, w, pos, has_dem, dctr, dpos, ddem) {
+    if (!have) return
+    im = cl = dem = w = pos = has_dem = 0
+    for (i = 1; i <= ndays; i++) {
+        d = day[i]
+        im += I[d]; cl += C[d]
+        dctr = dpos = ddem = ""
+        if (d in D) { dem += D[d]; has_dem = 1; ddem = sprintf("%.0f", D[d]) }
+        if (I[d] > 0) dctr = sprintf("%.2f", 100 * C[d] / I[d])
+        if (d in P) {
+            dpos = sprintf("%.2f", P[d])
+            if (I[d] > 0) { w += I[d]; pos += P[d] * I[d] }
+        }
+        printf "%s\t%s\t%.0f\t%.0f\t%s\t%s\t%s\n", d, txt, I[d], C[d], dctr, dpos, ddem >> daily
+    }
+    printf "%s\t%.0f\t%.0f\t%s\t%s\t%s\n", txt, im, cl, \
+        (im > 0 ? sprintf("%.2f", 100 * cl / im) : "-"), \
+        (w > 0 ? sprintf("%.2f", pos / w) : "-"), \
+        (has_dem ? sprintf("%.0f", dem) : "-")
+    split("", I); split("", C); split("", D); split("", P); split("", day); split("", seen)
+    ndays = 0; have = 0
+}
+wait_text { flush_text(); txt = text_field($0, "value"); have = (txt != ""); texts += have; wait_text = 0 }
+/"text_indicator"[ \t]*:[ \t]*$/ { wait_text = 1; next }
+/"field"[ \t]*:/ {
+    if (!have) next
+    d = substr(text_field($0, "date"), 1, 10); f = text_field($0, "field"); v = num_field($0, "value")
+    if (d == "" || v == "") next
+    dated++
+    if (!(d in seen)) { seen[d] = 1; day[++ndays] = d }
+    if (!(d in all)) { all[d] = 1; total_days++ }
+    if (first == "" || d < first) first = d
+    if (last == "" || d > last) last = d
+    if (f == "IMPRESSIONS") I[d] = v
+    else if (f == "CLICKS") C[d] = v
+    else if (f == "POSITION") P[d] = v
+    else if (f == "DEMAND") D[d] = v
+}
+END {
+    flush_text()
+    printf "%s %s %d %d\n", (first == "" ? "-" : first), (last == "" ? "-" : last), total_days, texts > info
+    if (texts > 0 && !dated) exit 3
+}' "$TMPFILE2" > "$TMPOUT"; then
+    echo "Error: no daily values in the query-analytics response, its format has changed. Nothing saved: wrong numbers are worse than none." >&2
+    exit 1
+fi
 
-while IFS= read -r _line || [ -n "$_line" ]; do
-    _text_val=$(json_extract_field_raw "$_line" "value")
-    [ -z "$_text_val" ] && continue
-
-    # Extract all field:value pairs inline, no subshell
-    _impr=$(printf '%s' "$_line" | grep -o '"field":"IMPRESSIONS"[^}]*' | head -1 | grep -o '"value":[0-9.e+-]*' | sed 's/"value"://')
-    _cl=$(printf '%s' "$_line" | grep -o '"field":"CLICKS"[^}]*' | head -1 | grep -o '"value":[0-9.e+-]*' | sed 's/"value"://')
-    _ctr=$(printf '%s' "$_line" | grep -o '"field":"CTR"[^}]*' | head -1 | grep -o '"value":[0-9.e+-]*' | sed 's/"value"://')
-    _pos=$(printf '%s' "$_line" | grep -o '"field":"POSITION"[^}]*' | head -1 | grep -o '"value":[0-9.e+-]*' | sed 's/"value"://')
-    _dem=$(printf '%s' "$_line" | grep -o '"field":"DEMAND"[^}]*' | head -1 | grep -o '"value":[0-9.e+-]*' | sed 's/"value"://')
-
-    printf '%s\t%s\t%s\t%s\t%s\t%s\n' "$_text_val" "${_impr:--}" "${_cl:--}" "${_ctr:--}" "${_pos:--}" "${_dem:--}"
-done < "$TMPFILE2" >> "$_out_file"
+{ printf 'text\timpressions\tclicks\tctr\tposition\tdemand\n'; cat "$TMPOUT"; } > "$_out_file"
+{ printf 'date\ttext\timpressions\tclicks\tctr\tposition\tdemand\n'; cat "$TMPDAILY" 2>/dev/null || true; } > "$_daily_file"
+read -r _first _last _days _texts < "$TMPINFO"
 
 # Output with 30-line limit
 print_tsv_head "$_out_file" 30
 
 echo ""
-echo "Total results: ${_count:-?}"
+echo "Total results: ${_count:-?}, rows received: $_texts"
+if [ "$((_offset + _texts))" -lt "${_count:-0}" ] 2>/dev/null; then
+    echo "Warning: rows beyond the limit are missing, repeat with --offset $((_offset + _texts))."
+fi
+echo "Period: ${_first}..${_last}, days: $_days (totals for the whole period)"
 echo "Cached: $_out_file"
-echo "(Data covers last 14 days only)"
+echo "Daily rows: $_daily_file"

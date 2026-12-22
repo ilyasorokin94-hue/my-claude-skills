@@ -19,10 +19,12 @@
 - страница пакета открыта через 28 дней от «робот увидел» и не позже 42 дней
   от выкладки.
 
-Старые журналы (1.x) читаются как есть: новых полей в них нет, и это не
-ошибка. Поля пакета (гипотеза, контрольные страницы, условие отката, тип и
-срок) можно писать один раз в карточке «### ПК-N · …»: правки пакета берут их
-оттуда.
+Старые журналы (1.x) читаются: сроки берутся по умолчанию, «Запрос и цифра
+«до»» считается полем «Цифра «до»». Чего не хватает открытой правке, чтобы её
+видели остальные скрипты (один адрес страницы в заголовке, «Пакет», «Цифра
+«до»»), говорит storozh.py. Поля пакета (гипотеза, контрольные страницы,
+условие отката, тип и срок) можно писать один раз в карточке «### ПК-N · …»:
+правки пакета берут их оттуда.
 
 Примеры:
   python sroki_zamerov.py путь/к/базе/seo/zhurnal-pravok.md
@@ -46,6 +48,7 @@ ZAGOLOVOK = re.compile(r"^###\s+(П-\d+)\s*·\s*(.*)$")
 ZAGOLOVOK_PAKETA = re.compile(r"^###\s+(ПК-\d+)\s*(?:·\s*(.*))?$")
 POLE = re.compile(r"^([^:\n]{1,40}):\s*(.*)$")
 NOMER_PAKETA = re.compile(r"^\s*(ПК-\d+)")  # «вне ПК-1», «нет» пакетом не считаются
+STARYE_POLYA = {"Запрос и цифра «до»": "Цифра «до»"}  # имя поля в журналах 1.x -> нынешнее
 ZAMERY = (14, 28, 56, 90)
 # Поля, которые правка берёт из карточки пакета, если у неё своих нет.
 NASLEDUEMYE = ("Гипотеза пакета", "Страницы пакета", "Контрольные страницы", "Контрольные URL",
@@ -63,6 +66,7 @@ FAYL = re.compile(r"[\w./\\-]+\.(?:json|tsv|csv|md|txt|xlsx)\b|dannye/|zamery/",
 SLOVA_PLANA = re.compile(r"^\s*(?:план|срок|снять|ожида|жд[её]м|не раньше)", re.I)
 NOVAYA_STRANICA = re.compile(r"нов\w*\s+страниц", re.I)
 ADRES = re.compile(r"https?://[^\s,;()]+|(?<![\w.])/[^\s,;()«»]*")
+DOMEN_S_PUTEM = re.compile(r"^(?:[\w-]+\.)+[a-zа-яё]{2,}/\S*$", re.I)  # «example.ru/a/» без https://
 
 
 def data_iz(tekst):
@@ -125,6 +129,9 @@ def razobrat_vse(tekst):
             if m:
                 tekushchiy["polya"][m.group(1).strip()] = m.group(2).strip()
     for p in pravki:
+        for staroe, novoe in STARYE_POLYA.items():
+            if p["polya"].get(staroe) and not p["polya"].get(novoe):
+                p["polya"][novoe] = p["polya"][staroe]
         m = NOMER_PAKETA.match(p["polya"].get("Пакет", ""))
         p["paket"] = m.group(1) if m else None
         p["karta"] = pakety.get(p["paket"], {}).get("polya", {}) if p["paket"] else {}
@@ -197,10 +204,32 @@ def otmetka_polya(tekst, segodnya):
     return rez
 
 
+def adresa_iz(tekst):
+    """Адреса страниц в тексте поля, по порядку: пути от «/» и полные адреса."""
+    return [a.rstrip(".") for a in ADRES.findall(tekst or "")]
+
+
 def chislo_adresov(tekst):
     """Сколько адресов перечислено в поле (None, если адресов нет)."""
-    adresa = {a.rstrip(".") for a in ADRES.findall(tekst or "") if len(a) > 1 or a == "/"}
-    return len(adresa) or None
+    return len(set(adresa_iz(tekst))) or None
+
+
+def adresa_zagolovka(nazvanie):
+    """Адреса страниц в заголовке правки (до первого «·»), без повторов.
+
+    «sitemap.xml», «весь сайт», «example.ru и drugoy.example», «/uslugi/*» не адрес
+    страницы: скриптам такую правку искать негде, и подставлять главную нельзя.
+    """
+    nachalo = nazvanie.split("·")[0].strip()
+    if DOMEN_S_PUTEM.match(nachalo):
+        return ["https://" + nachalo]
+    return [a for a in dict.fromkeys(adresa_iz(nachalo)) if "*" not in a]
+
+
+def adres_zagolovka(nazvanie):
+    """Единственный адрес страницы в заголовке правки или "", если его нет или их несколько."""
+    adresa = adresa_zagolovka(nazvanie)
+    return adresa[0] if len(adresa) == 1 else ""
 
 
 def sostoyanie(pravka, segodnya):
@@ -217,7 +246,9 @@ def sostoyanie(pravka, segodnya):
     s = {
         "nomer": pravka["nomer"],
         "nazvanie": pravka["nazvanie"],
-        "stranica": pravka["nazvanie"].split("·")[0].strip(),
+        "stranica": pravka["nazvanie"].split("·")[0].strip(),  # как написано, для вывода
+        "adresa": adresa_zagolovka(pravka["nazvanie"]),
+        "adres": adres_zagolovka(pravka["nazvanie"]),  # по нему правку находят скрипты
         "status": status,
         "paket": pravka.get("paket"),
         "vylozheno": vylozheno,
@@ -297,6 +328,27 @@ def sostoyanie(pravka, segodnya):
             else:
                 s["zamery"][n][pk] = "через %d дн. (%s)" % ((srok - segodnya).days, srok.isoformat())
     return s
+
+
+def probely_kartochki(pravka, s):
+    """Чего не хватает открытой правке в ТЗ или на сайте, чтобы её видели скрипты -> что дописать.
+
+    Без одного адреса в заголовке её не находят монитор и robot_uvidel.py, без поля
+    «Пакет» не судит zamer_paketa.py, без «Цифры «до»» замер не с чем сравнить.
+    «Пакет: нет» и «вне пакета» заполнены: это решение, а не пробел.
+    """
+    if s["zakryta"] or s["bez_zamera"] or not (s["vylozheno"] or s["zhdet_dney"] is not None):
+        return []
+    net = []
+    if not s["adresa"]:
+        net.append("адрес страницы в заголовок или «без замера» в статус")
+    elif not s["adres"]:
+        net.append("один адрес в заголовок, остальные в «Страницы пакета»")
+    if not pravka["polya"].get("Пакет", "").strip():
+        net.append("поле «Пакет»")
+    if not pravka["polya"].get("Цифра «до»", "").strip():
+        net.append("«Цифру «до»»")
+    return net
 
 
 def svodka_paketov(pravki, sost):

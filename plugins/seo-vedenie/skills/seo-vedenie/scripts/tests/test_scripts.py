@@ -178,6 +178,21 @@ class Sroki(unittest.TestCase):
         self.assertIn("/services/x/", sroki_zamerov.pole(p1, "Контрольные страницы"))
         self.assertIsNone(self.po_nomeru["П-10"]["paket"])  # «вне ПК-1» не пакет
 
+    def test_adres_v_zagolovke(self):
+        for zagolovok, adres in (("/a/ · цены", "/a/"), ("https://example.ru/a/ · цены", "https://example.ru/a/"),
+                                 ("example.ru/a/ · цены", "https://example.ru/a/"), ("главная / · цены", "/"),
+                                 ("sitemap.xml · карта", ""), ("весь сайт · телефон", ""), ("/uslugi/* · цены", ""),
+                                 ("example.ru и drugoy.example · зеркало", ""), ("/a/, /b/ · цены", "")):
+            self.assertEqual(sroki_zamerov.adres_zagolovka(zagolovok), adres, zagolovok)
+        self.assertEqual(sroki_zamerov.adresa_zagolovka("/a/, /b/ и /a/ · цены"), ["/a/", "/b/"])
+
+    def test_staroe_imya_polya(self):
+        p = sroki_zamerov.razobrat("### П-1 · /a/ · цены\nСтатус: выложена\nЗапрос и цифра «до»: «услуга», 14-е место\n"
+                                   "Выложено: 2026-12-01\n")[0]
+        self.assertEqual(p["polya"]["Цифра «до»"], "«услуга», 14-е место")
+        s = sroki_zamerov.sostoyanie(p, date(2026, 12, 14))
+        self.assertEqual(sroki_zamerov.probely_kartochki(p, s), ["поле «Пакет»"])
+
     def test_sroki_ot_robota(self):
         s = self.s("П-1", date(2026, 12, 30))
         self.assertEqual(s["poiskoviki"], ["Яндекс"])

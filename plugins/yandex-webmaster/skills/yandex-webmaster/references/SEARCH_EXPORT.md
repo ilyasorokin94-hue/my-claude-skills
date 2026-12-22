@@ -27,7 +27,16 @@ bash scripts/search_export.sh --host example.com --action start \
     --region-ids "213"
 ```
 
-Ограничение: макс. 100 комбинаций дат + URL.
+Ограничения (справка Яндекса, прочитана 22.12.2026):
+- в одном заказе число дат плюс число URL не больше 100, иначе ошибка 413;
+- расход: один URL за один день = 1 запрос. Бесплатно 100 запросов в день,
+  остаток показывает `--action limits`: смотреть до заказа;
+- глубина: последние 550 дней;
+- отчёт готовится от 30 минут до 2 часов, иногда до суток.
+
+В CSV: дата, хост, URL, запрос, регион, клики, показы, позиция.
+[Справка](https://yandex.ru/support/webmaster/ru/service/queries-export),
+[описание API](https://yandex.ru/dev/webmaster/doc/ru/reference/enhanced-export).
 
 Параметры:
 - `--dates` — даты в формате JSON-строк (из `--action dates`)

@@ -9,7 +9,7 @@
 (не ноль). Первая строка файла:
 
 ```
-data;period_s;period_po;ya_nb_kliki;ya_nb_pokazy;ya_nb_poziciya;ya_brend_kliki;ya_v_poiske;ya_iks;g_nb_kliki;g_nb_pokazy;g_nb_poziciya;g_brend_kliki;g_v_indekse;sitemap_stranic;metrika_iz_poiska;zayavki_iz_poiska;otkrytyh_pravok;pometka
+data;period_s;period_po;ya_nb_kliki;ya_nb_pokazy;ya_nb_poziciya;ya_brend_kliki;ya_v_poiske;ya_iks;g_nb_kliki;g_nb_pokazy;g_nb_poziciya;g_brend_kliki;g_v_indekse;sitemap_stranic;metrika_iz_poiska;zayavki_iz_poiska;otkrytyh_pravok;pometka;ya_vse_kliki;ya_vse_pokazy;g_vse_kliki;g_vse_pokazy
 ```
 
 | Поле | Что это |
@@ -27,9 +27,12 @@ data;period_s;period_po;ya_nb_kliki;ya_nb_pokazy;ya_nb_poziciya;ya_brend_kliki;y
 | `zayavki_iz_poiska` | заявки из поиска за период, по источнику из профиля |
 | `otkrytyh_pravok` | правок без итога в журнале |
 | `pometka` | чему в строке нельзя верить: «Вебмастер застыл с ДД.ММ», «простой сайта ДД.ММ», «смена домена», «плашка cookie с ДД.ММ» |
+| `ya_vse_kliki`, `ya_vse_pokazy`, `g_vse_kliki`, `g_vse_pokazy` | итог кабинета по всему сайту, бренд и небренд вместе: с ним сверяются суммы по запросам и страницам |
 
 Правила:
 
+- Новые столбцы всегда добавляются в конец. В старом файле нет четырёх
+  последних: допиши их в первую строку, прошлые строки не трогай.
 - Период всегда 28 полных дней без последних 2–3. Если снято иначе, так и
   напиши в `pometka`.
 - Строку с пометкой о сбое не используем для расчёта обычного разброса.

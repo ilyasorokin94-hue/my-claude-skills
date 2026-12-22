@@ -25,10 +25,13 @@ Google, по проверке адреса Search Console (gsc.py inspect, --gsc
   после выкладки и страница в индексе.
 Нет данных: честно «не видно» с причиной. Через 14 дней после выкладки
 (новая страница: через 7) это задача звену 2: IndexNow, переобход, ссылки.
+В заголовке правки нет одного адреса страницы («sitemap.xml», «весь сайт»,
+три адреса сразу): искать нечего, скрипт просит дописать карточку и чужую
+дату не ставит.
 
 С --zapisat дата ставится в журнал правок в поле «Робот увидел» в формате
 «2026-12-05 Яндекс (robot_uvidel.py: как найдено)», уже записанное не
-трогается. Код возврата 3, если есть правки для звена 2.
+трогается. Код возврата 3, если есть правки для звена 2 или без адреса.
 
 Примеры:
   python robot_uvidel.py --baza <база> --vebmaster <выгрузка>/insearch.tsv <выгрузка>/indexing.tsv \\
@@ -55,6 +58,8 @@ from lib import zamer  # noqa: E402
 from lib import zhurnal  # noqa: E402
 
 UVIDEL, STARAYA, NE_VIDNO = "увидел", "в поиске прежняя версия", "не видно"
+BEZ_ADRESA = ("в заголовке правки нет одного адреса страницы, искать нечего: допиши карточку "
+              "(модуль 03, «Карточки старого образца»)")
 
 
 def _kolonka(zagolovok, *imena):
@@ -326,7 +331,14 @@ def zapusk(a, search_api=vyzvat_search_api):
         nuzhno = [pk for pk, d in s["robot"].items() if d is None]
         if not nuzhno:
             continue
-        klyuch = tablicy.klyuch_adresa(s["stranica"])
+        if not s["adres"]:
+            for pk in nuzhno:
+                itogi.append({"nomer": s["nomer"], "stranica": s["stranica"], "poiskovik": pk,
+                              "vylozheno": s["vylozheno"], "dney": (segodnya - s["vylozheno"]).days,
+                              "ozhidaem_title": None, "otkuda_title": "", "status": NE_VIDNO, "data": None,
+                              "sposob": BEZ_ADRESA, "zveno2": False, "porog": None, "bez_adresa": True})
+            continue
+        klyuch = tablicy.klyuch_adresa(s["adres"])
         spisok_pr, _ = pr.razobrat(monitor_vnedreniya.priznaki_pravki(p, seo)[0])
         ozhidaem = pr.ozhidaemyy_title(spisok_pr)
         otkuda_title = "признак правки" if ozhidaem else ""
@@ -343,7 +355,7 @@ def zapusk(a, search_api=vyzvat_search_api):
                             r = r2
                             break
                 if r["status"] != UVIDEL and mozhno_api and vyzovov < a.limit:
-                    url = tablicy.polnyy_adres(s["stranica"], sayt)
+                    url = tablicy.polnyy_adres(s["adres"], sayt)
                     if re.match(r"^https?://", url):
                         vyzovov += 1
                         try:
@@ -361,7 +373,7 @@ def zapusk(a, search_api=vyzvat_search_api):
             zapis = {"nomer": s["nomer"], "stranica": s["stranica"], "poiskovik": pk, "vylozheno": s["vylozheno"],
                      "dney": dney, "ozhidaem_title": ozhidaem, "otkuda_title": otkuda_title,
                      "status": r["status"], "data": r["data"], "sposob": r["sposob"],
-                     "zveno2": r["status"] != UVIDEL and dney >= porog, "porog": porog}
+                     "zveno2": r["status"] != UVIDEL and dney >= porog, "porog": porog, "bez_adresa": False}
             itogi.append(zapis)
             if r["status"] == UVIDEL:
                 znach = "%s %s (robot_uvidel.py: %s)" % (r["data"].isoformat(), pk, r["sposob"].replace(";", ","))
@@ -389,7 +401,7 @@ def zapusk(a, search_api=vyzvat_search_api):
             print("  Без --zapisat даты в журнал не записаны.")
         for zm in zamechaniya:
             print("Замечание: " + zm)
-    return 3 if any(z["zveno2"] for z in itogi) else 0
+    return 3 if any(z["zveno2"] or z["bez_adresa"] for z in itogi) else 0
 
 
 def main(argv=None, search_api=vyzvat_search_api):

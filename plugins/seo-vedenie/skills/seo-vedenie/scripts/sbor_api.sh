@@ -15,9 +15,9 @@
 # период, дата снятия, строк, статус. NOT_LOADED, пустой раздел, нет доступа или
 # ошибка помечаются явно, а не лежат молча пустым файлом. Полный вывод каждого
 # раздела в log/<раздел>.txt; sbor.log начинается со «Статуса данных». В конце
-# выгрузки складываются в архив клиники seo/dannye/arhiv/ (Вебмастер хранит
-# мониторинг запросов около 2 недель): дневные ряды склеиваются, правки задним
-# числом видны.
+# выгрузки складываются в архив клиники seo/dannye/arhiv/ (по страницам и запросам
+# API Вебмастера отдаёт только последние 14 дней): дневные ряды склеиваются, правки
+# задним числом и пропущенные дни видны.
 set -u
 S="${S:-$HOME/.claude/skills}"
 SKR="$(cd "$(dirname "$0")" && pwd)"
@@ -96,6 +96,17 @@ zapis() {
         --kod "$(cat "$OUT/log/$r.kod" 2>/dev/null || echo 1)" "$@"
 }
 
+# po_dnyam <раздел с итогом> <новый раздел> <файл> <что в строках>
+# query_analytics.sh кладёт рядом с итогом те же цифры по дням: из них архив копит
+# ряд «дата × страница», по нему судят пакет правок (scripts/zamer_paketa.py).
+po_dnyam() {
+    local f
+    for f in txt kod; do cp "$OUT/log/$1.$f" "$OUT/log/$2.$f"; done
+    vzyat "$2" "cache/host_*${HOST}*/queries/daily_*.tsv" "$3"
+    zapis "$2" "Вебмастер API: query_analytics.sh, $4 по дням" "$3" "" "" \
+        --period-tekst "последние 14 дней кабинета на $SNYATO, по дням" --host-status "$HS"
+}
+
 propusk() {  # propusk <раздел> <источник> <причина>
     python3 "$SKR/arhiv_dannyh.py" zapis --papka "$OUT" --razdel "$1" --istochnik "$2" --fayl - \
         --status propushcheno --prichina "$3"
@@ -123,17 +134,19 @@ if [ -n "${YANDEX_WEBMASTER_TOKEN:-}" ]; then
       vzyat yandex-zaprosy-po-dnyam "cache/host_*${HOST}*/queries/history_*.tsv" yandex-vse-zaprosy-po-dnyam.tsv
       zapis yandex-zaprosy-po-dnyam "Вебмастер API: queries_history.sh" yandex-vse-zaprosy-po-dnyam.tsv "$H1" "$D2" --host-status "$HS"
 
-      shag yandex-zaprosy-14dn "Вебмастер: запросы за 14 дней (средние в день)" t2 \
+      shag yandex-zaprosy-14dn "Вебмастер: запросы за 14 дней (суммы)" t5 \
           bash scripts/query_analytics.sh --host "$HOST" --text-indicator QUERY --limit 500 --no-cache
       vzyat yandex-zaprosy-14dn "cache/host_*${HOST}*/queries/analytics_*.tsv" yandex-zaprosy-14dn.tsv
       zapis yandex-zaprosy-14dn "Вебмастер API: query_analytics.sh, запросы" yandex-zaprosy-14dn.tsv "" "" \
-          --period-tekst "последние 14 дней кабинета на $SNYATO, средние в день" --host-status "$HS"
+          --period-tekst "последние 14 дней кабинета на $SNYATO, суммы" --host-status "$HS"
+      po_dnyam yandex-zaprosy-14dn yandex-frazy-po-dnyam yandex-frazy-po-dnyam.tsv "каждый запрос"
 
-      shag yandex-stranicy-14dn "Вебмастер: страницы за 14 дней (средние в день)" t2 \
+      shag yandex-stranicy-14dn "Вебмастер: страницы за 14 дней (суммы)" t5 \
           bash scripts/query_analytics.sh --host "$HOST" --text-indicator URL --limit 500 --no-cache
       vzyat yandex-stranicy-14dn "cache/host_*${HOST}*/queries/analytics_*.tsv" yandex-stranicy-14dn.tsv
       zapis yandex-stranicy-14dn "Вебмастер API: query_analytics.sh, страницы" yandex-stranicy-14dn.tsv "" "" \
-          --period-tekst "последние 14 дней кабинета на $SNYATO, средние в день" --host-status "$HS"
+          --period-tekst "последние 14 дней кабинета на $SNYATO, суммы" --host-status "$HS"
+      po_dnyam yandex-stranicy-14dn yandex-stranicy-po-dnyam yandex-stranicy-po-dnyam.tsv "каждая страница"
 
       shag yandex-v-poiske "Вебмастер: страницы в поиске" t6 bash scripts/insearch.sh --host "$HOST" --action history --date-from "$P1"
       vzyat yandex-v-poiske "cache/host_*${HOST}*/insearch/history_*.tsv" yandex-stranic-v-poiske.tsv

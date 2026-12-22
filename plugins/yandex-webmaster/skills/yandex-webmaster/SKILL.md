@@ -94,7 +94,7 @@ bash scripts/<script>.sh --host <domain> [--action <action>] [params...]
 |--------|-------------|------------|
 | `popular_queries.sh` | Топ запросов | `--order-by`, `--device`, `--limit` |
 | `queries_history.sh` | История запросов | `--query-id` (опц.), `--device` |
-| `query_analytics.sh` | Расширенная аналитика (POST) | `--text-indicator`, `--filter-*`, `--region-ids` |
+| `query_analytics.sh` | Расширенная аналитика (POST): суммы за 14 дней и отдельный файл по дням | `--text-indicator`, `--filter-*`, `--region-ids` |
 
 ### Индексация
 

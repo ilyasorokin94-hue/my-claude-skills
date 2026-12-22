@@ -1,35 +1,32 @@
 #!/usr/bin/env python3
-"""Сторож цикла: что просрочено у клиник SEO-ведения. Для расписания и уведомлений.
+"""Сторож: что накопилось по сайту к запросу. Первый шаг любого запуска.
 
-Цикл держит код, а не память людей и модели. Сторож читает базы клиник
-(список клиник агентства или пути к базам) и ищет:
-- разбор не прошёл в срок: плановая дата из списка клиник («Следующий
-  разбор», «Пересмотр») или из записки («Следующий запуск»), прошло больше
-  3 дней (перенос допустим на 1–3 дня), а папки разбора с этой даты нет;
-  плана нет, а последний разбор старше 17 дней;
-- замер D+N пропущен: срок прошёл больше чем на 7 дней (3 дня кабинеты
-  догружают данные, ещё несколько на запуск), а замера в журнале нет;
+Сайт разбираем только по запросу, расписаний и уведомлений нет. Поэтому
+сторож не считает опоздавших, а собирает дела, которые созрели, пока сайт не
+открывали. По базе клиники он находит:
+- замер D+N, который уже можно снять (срок и 3 дня, пока кабинеты догружают
+  данные), а в журнале его нет;
 - «Робот увидел» не записан: правка выложена 14 дней назад (новая
   страница 7) и робота нет: задача звену 2;
-- правка в ТЗ ждёт выкладки дольше 14 дней;
-- урок (seo/uroki-vhodyashchie.md, блок «### У-…» с пустым «Итог») ждёт
-  дольше 14 дней: знание не внесено пакетом или маршрут без ответа
-  руководителя;
-- ежедневный монитор не шёл 2 дня или в последнем снимке красное или
-  инцидент.
-Ещё сведения (не просрочки): пропускная способность проекта по журналу
-(медиана выложенных правок за 3 последних двухнедельных цикла) и
-«отстающий проект»: 3 просрочки и больше или просрочка дольше 14 дней.
+- правки в ТЗ, которые ждут выкладки дольше 14 дней;
+- карточки журнала, которых скрипты не видят: в заголовке нет одного адреса,
+  нет поля «Пакет» или «Цифры «до»» (модуль 03, «Карточки старого образца»);
+- уроки без итога (seo/uroki-vhodyashchie.md, блок «### У-…» с пустым
+  «Итог»): их забирает запрос «собери уроки»;
+- красное или инцидент в последнем снимке монитора;
+- путь сайта (seo/put.tsv, скрипт put_sayta.py): у шага прошёл срок или файл
+  пути не читается.
+Сведениями, не делами: сколько дней прошло с последнего разбора, снимка сайта
+и отметки на пути, этап и следующий шаг, сколько правок проект вносит за
+2 недели (медиана по журналу за 6 недель). Что сайт давно не открывали, не
+ошибка: так решено. Пометка «ждёт проекта» стоит, когда дело за выкладкой.
 
-Выход: короткий текст для уведомления (в консоль и, с --uvedomlenie, в
-файл), --json для других скриптов. Код возврата 3, если есть просрочки или
-красное (повод уведомить руководителя), 0 если всё в срок. Сам сторож
-ничего не отправляет и ничего не меняет: канал уведомлений выбирает
-руководитель.
+Код возврата: 3 есть что сделать, 0 ничего не накопилось, 2 ошибка вызова.
+Сам сторож ничего не отправляет и ничего не меняет.
 
 Примеры:
-  python storozh.py --spisok <рабочая папка>/seo/spisok-klinik.md
-  python storozh.py --baza <база клиники А> <база клиники Б> --uvedomlenie storozh.txt
+  python storozh.py --baza <база клиники>
+  python storozh.py --spisok <рабочая папка>/seo/spisok-klinik.md      «сводка по сайтам»
 """
 import argparse
 import json
@@ -40,23 +37,20 @@ from datetime import date, timedelta
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import put_sayta  # noqa: E402
 import sroki_zamerov  # noqa: E402
 from lib import tablicy  # noqa: E402
 
-DOPUSK_RAZBORA = 3      # перенос разбора не позже чем на 3 дня
-RITM = 14               # разбор раз в 2 недели
-DOPUSK_ZAMERA = 7       # D+N: 3 дня догрузки кабинетов и несколько дней на запуск
-VYKLADKA_DNEY = 14      # правка в ТЗ дольше 14 дней: отстаёт выкладка
-UROK_DNEY = 14          # урок старше 14 дней без итога
-MONITOR_DNEY = 2        # монитор молчит 2 дня
-OTSTAYOT_PROSROCHEK = 3
+DOPUSK_ZAMERA = 3       # кабинеты догружают последние дни: замер снимаем не раньше срока и 3 дней
+VYKLADKA_DNEY = 14      # правка в ТЗ дольше 14 дней: дело за выкладкой
+OKNO_VNEDRENIYA = 14    # сколько правок проект вносит за столько дней
 DATA_RU = re.compile(r"\b(\d{1,2})\.(\d{1,2})\.(\d{4})\b")
 PAPKA_RAZBORA = re.compile(r"^(\d{4}-\d{2}-\d{2})")
 UROK = re.compile(r"^###\s+(У-(\d{2})(\d{2})[-\w]*)\s*:?\s*(.*)$")
 
 
 def spisok_klinik(put):
-    """Таблица шаблона spisok-klinik.md -> [{klinika, baza, plan_razbora, plan_peresmotra}]."""
+    """Таблица шаблона spisok-klinik.md -> [{klinika, baza, etap}]."""
     put = Path(put)
     rez, zagolovok = [], None
     for s in put.read_text(encoding="utf-8").splitlines():
@@ -76,21 +70,8 @@ def spisok_klinik(put):
         if not baza or baza in ("…", "..."):
             continue
         put_bazy = Path(baza) if Path(baza).is_absolute() else put.parent / baza
-        rez.append({"klinika": r.get("клиника", "") or put_bazy.name, "baza": put_bazy,
-                    "plan_razbora": tablicy.data_iz(r.get("следующий разбор", "")),
-                    "plan_peresmotra": tablicy.data_iz(r.get("пересмотр", "")),
-                    "etap": r.get("этап", "")})
+        rez.append({"klinika": r.get("клиника", "") or put_bazy.name, "baza": put_bazy, "etap": r.get("этап", "")})
     return rez
-
-
-def plan_iz_zapiski(seo):
-    put = Path(seo) / "zapiska.md"
-    if not put.exists():
-        return None
-    for s in put.read_text(encoding="utf-8").splitlines():
-        if s.lower().startswith("следующий запуск"):
-            return tablicy.data_iz(s)
-    return None
 
 
 def poslednij_razbor(seo):
@@ -157,7 +138,7 @@ def uroki(seo, segodnya):
     return rez
 
 
-def monitor(seo, segodnya):
+def monitor(seo):
     """Последний снимок монитора -> (дата или None, тревога в нём, путь)."""
     papka = Path(seo) / "dannye" / "monitor"
     if not papka.is_dir():
@@ -177,103 +158,165 @@ def monitor(seo, segodnya):
     return d, trevoga, snimki[-1]
 
 
-def propusknaya(sost, segodnya, ciklov=3):
-    """Выложенные правки за последние циклы по 14 дней -> (медиана, по циклам от свежего)."""
-    po_ciklam = []
-    for i in range(ciklov):
-        konec = segodnya - timedelta(days=RITM * i)
-        nachalo = konec - timedelta(days=RITM - 1)
-        po_ciklam.append(sum(1 for s in sost if s["vylozheno"] and nachalo <= s["vylozheno"] <= konec))
-    return statistics.median(po_ciklam), po_ciklam
+def propusknaya(sost, segodnya, okon=3):
+    """Выложенные правки за последние окна по 14 дней -> (медиана, по окнам от свежего)."""
+    po_oknam = []
+    for i in range(okon):
+        konec = segodnya - timedelta(days=OKNO_VNEDRENIYA * i)
+        nachalo = konec - timedelta(days=OKNO_VNEDRENIYA - 1)
+        po_oknam.append(sum(1 for s in sost if s["vylozheno"] and nachalo <= s["vylozheno"] <= konec))
+    return statistics.median(po_oknam), po_oknam
 
 
-def proverit_kliniku(klinika, segodnya):
-    """База клиники -> {klinika, prosrochki: [...], svedeniya: [...]}."""
-    seo = Path(klinika["baza"]) / "seo"
-    rez = {"klinika": klinika["klinika"], "baza": str(klinika["baza"]), "prosrochki": [], "svedeniya": [],
-           "otstayot": False}
-    pr_, sv = rez["prosrochki"], rez["svedeniya"]
-    if not seo.is_dir():
-        pr_.append({"vid": "база", "dney": None, "tekst": "нет папки seo/ в %s" % klinika["baza"]})
-        return rez
-    if (klinika.get("etap") or "").lower().startswith("пауза"):
-        sv.append("клиника на паузе: разборы не проверяются")
-    posledniy = poslednij_razbor(seo)
-    plany = [("разбор", klinika.get("plan_razbora") or plan_iz_zapiski(seo)),
-             ("пересмотр", klinika.get("plan_peresmotra"))]
-    if not (klinika.get("etap") or "").lower().startswith("пауза"):
-        bylo_plana = False
-        for vid, plan in plany:
-            if not plan:
+def put_kliniki(seo, segodnya):
+    """Путь сайта -> (дела, строки сведений). Файла пути нет: сведения об этом."""
+    put = Path(seo) / "put.tsv"
+    if not put.exists():
+        return [], ["путь сайта не заведён (seo/put.tsv)"]
+    d = put_sayta.istochnik()
+    try:
+        shapka, ryady = put_sayta.prochitat_i_proverit(d, put)
+    except (put_sayta.OshibkaPuti, UnicodeDecodeError) as e:
+        prichina = " ".join(str(e).split("\n")[1:]).strip(" -") or str(e)
+        return [{"vid": "путь", "dney": None, "derzhit": "агент",
+                 "tekst": "файл пути не читается: %s" % prichina[:200]}], []
+    s = put_sayta.sostoyanie(d, shapka, ryady, segodnya)
+    dela = [{"vid": "путь", "dney": k["prosrochen_dney"], "derzhit": k["derzhit"],
+             "tekst": "шаг пути %s" % put_sayta.strokoy(k)} for k in s["prosrocheno"]]
+    sled = s["sleduyushchiy"]
+    sved = ["путь: этап %s «%s», следующий шаг %s" % (
+        s["etap"]["kod"], s["etap"]["imya"], "%s %s" % (sled["shag"], sled["imya"]) if sled else "нет, ждём ответов")]
+    if s["otmetka"]:
+        sved.append("последняя отметка на пути %s, %d дн. назад" % (s["otmetka"], s["otmetka_dney"]))
+    return dela, sved
+
+
+def sozrevshie_zamery(sost, segodnya):
+    """Замеры, которые можно снять -> {(n, поисковик): [(дата, «П-5 /a/» или «ПК-1 (П-1 /a/, П-2 /b/)»)]}.
+
+    Пакет судим целиком: срок считаем от страницы, которую робот увидел последней.
+    Одну из страниц робот ещё не видел: пакет не созрел.
+    """
+    otkrytye = [s for s in sost if s["vylozheno"] and not s["zakryta"] and not s["bez_zamera"]]
+    gruppy = {}
+    for s in otkrytye:
+        gruppy.setdefault(s["paket"] or s["nomer"], []).append(s)
+    rez = {}
+    for imya, svoi in gruppy.items():
+        for n, pk in sorted({(n, pk) for s in svoi for n, pk, _ in s["pora_po"]}):
+            nuzhny = [s for s in svoi if pk in s["poiskoviki"] and n in s["dni"]]
+            daty = [s["robot"].get(pk) for s in nuzhny]
+            if None in daty:
                 continue
-            bylo_plana = True
-            dney = (segodnya - plan).days
-            if dney > DOPUSK_RAZBORA and (posledniy is None or posledniy < plan):
-                pr_.append({"vid": vid, "dney": dney, "tekst": "%s просрочен на %d дн.: план %s, последний разбор %s" % (
-                    vid, dney, plan.isoformat(), posledniy.isoformat() if posledniy else "нет")})
-        if not bylo_plana and posledniy and (segodnya - posledniy).days > RITM + DOPUSK_RAZBORA:
-            dney = (segodnya - posledniy).days
-            pr_.append({"vid": "разбор", "dney": dney - RITM,
-                        "tekst": "плана нет, последний разбор %s (%d дн. назад)" % (posledniy.isoformat(), dney)})
-
-    put_zh = seo / "zhurnal-pravok.md"
-    sost = []
-    if put_zh.exists():
-        pravki = sroki_zamerov.razobrat(put_zh.read_text(encoding="utf-8"))
-        sost = [sroki_zamerov.sostoyanie(p, segodnya) for p in pravki]
-    for s in sost:
-        if s["zakryta"] or s["bez_zamera"]:
-            continue
-        for n, pk, srok in s["pora_po"]:
-            dney = (segodnya - srok).days
-            if dney > DOPUSK_ZAMERA:
-                pr_.append({"vid": "замер", "dney": dney, "tekst": "замер D+%d %s %s %s пропущен: срок %s, прошло %d дн." % (
-                    n, s["nomer"], s["stranica"], pk, srok.isoformat(), dney)})
-        if s["zveno2"]:
-            dney = max(s["zhdem_robota"].values())
-            pr_.append({"vid": "робот", "dney": dney, "tekst": "«Робот увидел» нет %d дн. после выкладки: %s %s (%s): звено 2" % (
-                dney, s["nomer"], s["stranica"], ", ".join(s["zhdem_robota"]))})
-        if s["zhdet_dney"] is not None and s["zhdet_dney"] > VYKLADKA_DNEY:
-            pr_.append({"vid": "выкладка", "dney": s["zhdet_dney"], "tekst": "в ТЗ %d дн., не выложено: %s %s" % (
-                s["zhdet_dney"], s["nomer"], s["stranica"])})
-    if sost:
-        med, cikly = propusknaya(sost, segodnya)
-        sv.append("пропускная способность по журналу: медиана %g правок за 2 недели (циклы от свежего: %s)" % (
-            med, ", ".join(str(c) for c in cikly)))
-
-    for u in uroki(seo, segodnya):
-        if u["data"] and (segodnya - u["data"]).days > UROK_DNEY:
-            dney = (segodnya - u["data"]).days
-            chto = "ждёт «ок» руководителя" if u["dorozhka"] == "маршрут" else "не внесён пакетом в базу"
-            pr_.append({"vid": "урок", "dney": dney, "tekst": "урок %s %s %d дн.: %s" % (u["nomer"], chto, dney, u["nazvanie"][:70])})
-
-    d_mon, trevoga, put_mon = monitor(seo, segodnya)
-    if d_mon is None:
-        sv.append("ежедневного монитора нет (seo/dannye/monitor/ пуст)")
-    else:
-        if (segodnya - d_mon).days >= MONITOR_DNEY:
-            pr_.append({"vid": "монитор", "dney": (segodnya - d_mon).days,
-                        "tekst": "ежедневный монитор не шёл %d дн. (последний снимок %s)" % ((segodnya - d_mon).days, d_mon.isoformat())})
-        if trevoga:
-            pr_.append({"vid": "красное", "dney": (segodnya - d_mon).days,
-                        "tekst": "в мониторе %s красное или инцидент: %s" % (d_mon.isoformat(), put_mon.with_suffix(".json"))})
-    dlinnye = [p for p in pr_ if (p["dney"] or 0) > RITM]
-    rez["otstayot"] = len(pr_) >= OTSTAYOT_PROSROCHEK or bool(dlinnye)
+            s_daty = max(daty) + timedelta(days=n + DOPUSK_ZAMERA)
+            if s_daty <= segodnya:
+                spisok = ", ".join("%s %s" % (s["nomer"], s["stranica"]) for s in nuzhny)
+                rez.setdefault((n, pk), []).append((s_daty, "%s (%s)" % (imya, spisok) if svoi[0]["paket"] else spisok))
     return rez
 
 
-def tekst_uvedomleniya(rezultaty, segodnya):
-    s_prosr = [r for r in rezultaty if r["prosrochki"]]
-    vsego = sum(len(r["prosrochki"]) for r in rezultaty)
-    stroki = ["Сторож SEO-ведения, %s: %s." % (
-        segodnya.isoformat(),
-        "всё в срок" if not vsego else "просрочек %d у %d из %d клиник" % (vsego, len(s_prosr), len(rezultaty)))]
-    for r in rezultaty:
-        if not r["prosrochki"]:
+def pravki_zhurnala(seo, segodnya):
+    """Журнал правок -> (дела, строки сведений). Одинаковые дела собраны в одну строку с номерами правок."""
+    put = Path(seo) / "zhurnal-pravok.md"
+    if not put.exists():
+        return [], []
+    pravki = sroki_zamerov.razobrat(put.read_text(encoding="utf-8"))
+    sost = [sroki_zamerov.sostoyanie(p, segodnya) for p in pravki]
+    if not sost:
+        return [], []
+    robot, vykladka = [], []
+    for s in sost:
+        if s["zakryta"] or s["bez_zamera"]:
             continue
-        stroki.append("%s%s:" % (r["klinika"], " (отстающий проект)" if r["otstayot"] else ""))
-        for p in sorted(r["prosrochki"], key=lambda x: -(x["dney"] or 0)):
-            stroki.append("  - " + p["tekst"])
+        if s["zveno2"] and s["adres"]:  # без адреса искать нечего: сначала карточка
+            robot.append((max(s["zhdem_robota"].values()), s))
+        if s["zhdet_dney"] is not None and s["zhdet_dney"] > VYKLADKA_DNEY:
+            vykladka.append((s["zhdet_dney"], s))
+    dela = []
+    for (n, pk), ryad in sorted(sozrevshie_zamery(sost, segodnya).items()):
+        dela.append({"vid": "замер", "dney": (segodnya - min(d for d, _ in ryad)).days, "derzhit": "агент",
+                     "tekst": "замер D+%d %s можно снять: %s" % (
+                         n, pk, "; ".join("%s с %s" % (chto, d.isoformat()) for d, chto in sorted(ryad)))})
+    if robot:
+        dela.append({"vid": "робот", "dney": max(d for d, _ in robot), "derzhit": "агент",
+                     "tekst": "«Робот увидел» нет после выкладки, до %d дн.: %s: звено 2" % (
+                         max(d for d, _ in robot), ", ".join("%s %s (%s)" % (
+                             s["nomer"], s["stranica"], ", ".join(s["zhdem_robota"])) for _, s in robot))})
+    if vykladka:
+        dela.append({"vid": "выкладка", "dney": max(d for d, _ in vykladka), "derzhit": "проект",
+                     "tekst": "в ТЗ и не выложено, до %d дн., правок %d: %s" % (
+                         max(d for d, _ in vykladka), len(vykladka),
+                         ", ".join("%s %s" % (s["nomer"], s["stranica"]) for _, s in vykladka))})
+    probely = {}
+    for p, s in zip(pravki, sost):
+        net = sroki_zamerov.probely_kartochki(p, s)
+        if net:
+            probely.setdefault(", ".join(net), []).append(s["nomer"])
+    if probely:
+        dela.append({"vid": "карточки", "dney": None, "derzhit": "агент",
+                     "tekst": "карточек журнала с пробелами %d, скрипты такие правки не находят или не судят. "
+                              "Допиши: %s (модуль 03, «Карточки старого образца»)" % (
+                         sum(len(n) for n in probely.values()),
+                         "; ".join("%s: %s" % (", ".join(n), chego) for chego, n in probely.items()))})
+    med, okna = propusknaya(sost, segodnya)
+    return dela, ["проект вносит за 2 недели правок: медиана %g (по окнам от свежего: %s)" % (
+        med, ", ".join(str(c) for c in okna))]
+
+
+def proverit_kliniku(klinika, segodnya):
+    """База клиники -> {klinika, nakopilos: [...], svedeniya: [...], zhdyot_proekta}."""
+    seo = Path(klinika["baza"]) / "seo"
+    rez = {"klinika": klinika["klinika"], "baza": str(klinika["baza"]), "nakopilos": [], "svedeniya": [],
+           "zhdyot_proekta": False}
+    dela, sv = rez["nakopilos"], rez["svedeniya"]
+    pauza = (klinika.get("etap") or "").lower().startswith("пауза")
+    if not seo.is_dir():
+        dela.append({"vid": "база", "dney": None, "derzhit": "агент",
+                     "tekst": "нет папки seo/ в %s: начни со знакомства" % klinika["baza"]})
+        return rez
+    if pauza:
+        sv.append("клиника на паузе: путь не смотрим")
+
+    d_mon, trevoga, put_mon = monitor(seo)
+    if trevoga:
+        dela.append({"vid": "красное", "dney": (segodnya - d_mon).days, "derzhit": "агент",
+                     "tekst": "в снимке сайта %s красное или инцидент: %s" % (d_mon.isoformat(), put_mon.with_suffix(".json"))})
+    dela_zhurnala, sved_zhurnala = pravki_zhurnala(seo, segodnya)
+    dela += dela_zhurnala
+    otkrytye = uroki(seo, segodnya)
+    if otkrytye:
+        daty = [u["data"] for u in otkrytye if u["data"]]
+        dney = (segodnya - min(daty)).days if daty else None
+        marshrut = [u["nomer"] for u in otkrytye if u["dorozhka"] == "маршрут"]
+        dela.append({"vid": "уроки", "dney": dney, "derzhit": "агент",
+                     "tekst": "уроков без итога %d%s: запрос «собери уроки»%s" % (
+                         len(otkrytye), ", старшему %d дн." % dney if dney is not None else "",
+                         "; «ок» руководителя ждут %s" % ", ".join(marshrut) if marshrut else "")})
+    if not pauza:
+        dela_puti, sved_puti = put_kliniki(seo, segodnya)
+        dela += dela_puti
+        sv += sved_puti
+
+    posledniy = poslednij_razbor(seo)
+    sv.append("последний разбор %s, %d дн. назад" % (posledniy.isoformat(), (segodnya - posledniy).days)
+              if posledniy else "разборов ещё не было")
+    sv.append("снимок сайта от %s, %d дн. назад" % (d_mon.isoformat(), (segodnya - d_mon).days)
+              if d_mon else "снимка сайта ещё нет: запусти monitor_vnedreniya.py")
+    sv += sved_zhurnala
+    rez["zhdyot_proekta"] = any(x["derzhit"] == "проект" for x in dela)
+    return rez
+
+
+def tekst(rezultaty, segodnya):
+    s_delami = [r for r in rezultaty if r["nakopilos"]]
+    vsego = sum(len(r["nakopilos"]) for r in rezultaty)
+    odna = len(rezultaty) == 1
+    stroki = ["Сторож, %s: %s." % (segodnya.isoformat(), "ничего не накопилось" if not vsego else
+              "накопилось дел: %d%s" % (vsego, "" if odna else ", клиник с делами %d из %d" % (len(s_delami), len(rezultaty))))]
+    for r in rezultaty:
+        stroki.append("%s%s:" % (r["klinika"], " (ждёт проекта)" if r["zhdyot_proekta"] else ""))
+        stroki += ["  - " + x["tekst"] for x in r["nakopilos"]]
+        stroki += ["  (%s)" % s for s in r["svedeniya"]]
     return "\n".join(stroki)
 
 
@@ -283,33 +326,25 @@ def main(argv=None):
             potok.reconfigure(encoding="utf-8")
         except (AttributeError, ValueError):
             pass
-    ap = argparse.ArgumentParser(description="Сторож цикла: просрочки разборов, замеров, «робот увидел», уроков.")
-    ap.add_argument("--spisok", help="список клиник агентства (shablony/spisok-klinik.md)")
-    ap.add_argument("--baza", nargs="+", help="папки баз клиник (если списка нет)")
+    ap = argparse.ArgumentParser(description="Сторож: замеры, «робот увидел», выкладка, уроки, путь: что накопилось к запросу.")
+    ap.add_argument("--baza", nargs="+", help="папка базы клиники, которую разбираем")
+    ap.add_argument("--spisok", help="список клиник агентства (shablony/spisok-klinik.md): сводка по всем")
     ap.add_argument("--segodnya", help="дата ГГГГ-ММ-ДД (по умолчанию сегодня)")
-    ap.add_argument("--uvedomlenie", help="записать текст уведомления в этот файл")
     ap.add_argument("--json", action="store_true")
     a = ap.parse_args(argv)
     if not a.spisok and not a.baza:
-        ap.error("нужен --spisok или --baza")
+        ap.error("нужен --baza или --spisok")
     segodnya = tablicy.data_iz(a.segodnya) if a.segodnya else date.today()
     if segodnya is None:
         ap.error("--segodnya: нужна дата ГГГГ-ММ-ДД")
     kliniki = spisok_klinik(a.spisok) if a.spisok else []
-    for b in a.baza or []:
-        kliniki.append({"klinika": Path(b).name, "baza": Path(b), "plan_razbora": None, "plan_peresmotra": None, "etap": ""})
+    kliniki += [{"klinika": Path(b).resolve().name, "baza": Path(b), "etap": ""} for b in a.baza or []]
     rezultaty = [proverit_kliniku(k, segodnya) for k in kliniki]
-    tekst = tekst_uvedomleniya(rezultaty, segodnya)
-    if a.uvedomlenie:
-        Path(a.uvedomlenie).write_text(tekst + "\n", encoding="utf-8")
     if a.json:
         print(json.dumps({"segodnya": segodnya.isoformat(), "kliniki": rezultaty}, ensure_ascii=False, indent=1, default=str))
     else:
-        print(tekst)
-        for r in rezultaty:
-            for s in r["svedeniya"]:
-                print("  (%s) %s" % (r["klinika"], s))
-    return 3 if any(r["prosrochki"] for r in rezultaty) else 0
+        print(tekst(rezultaty, segodnya))
+    return 3 if any(r["nakopilos"] for r in rezultaty) else 0
 
 
 if __name__ == "__main__":
