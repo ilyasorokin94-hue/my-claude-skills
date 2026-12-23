@@ -17,6 +17,11 @@
   python put_sayta.py svod --spisok <рабочая папка>/seo/spisok-klinik.md
   python put_sayta.py proverka      цел ли источник и свежа ли put/shagi.md
   python put_sayta.py stranica      собрать put/shagi.md из источника
+  python put_sayta.py --istochnik <другой путь>.json gde …
+                                    тот же счёт по другому пути (у Google свой:
+                                    скилл seo-google, scripts/put_google.py)
+  python put_sayta.py --istochnik <другой путь>.json zachest <его файл> --iz <seo/put.tsv>
+                                    не делать дважды то, что уже закрыто в пути Яндекса
 
 Вход: «а» сайт уже работает, «б» новый сайт или переезд (порядок шагов
 другой). Код возврата: 0 порядок, 2 ошибка в файле или источнике, 3 есть
@@ -36,14 +41,17 @@ from lib import tablicy  # noqa: E402
 
 KOREN = Path(__file__).resolve().parent.parent
 ISTOCHNIK = KOREN / "put" / "put-sayta.json"
-STRANICA = KOREN / "put" / "shagi.md"
+STRANICA = KOREN / "put" / "shagi.md"  # у другого пути: shagi.md рядом с его источником
 STOLBCY = ["shag", "napravlenie", "status", "data", "kto_derzhit", "sleduyushchee", "srok", "dokazatelstvo"]
 GOTOVO, NE_NUZHNO = "готово", "не нужно"
 ZAKRYT = (GOTOVO, NE_NUZHNO)
-ZHDYOM = {"ждём клинику": "клиника", "ждём руководителя": "руководитель",
-          "ждём проект": "проект", "ждём Яндекс": "Яндекс"}
+ZHDYOM_LYUDEY = {"ждём клинику": "клиника", "ждём руководителя": "руководитель", "ждём проект": "проект"}
+ZHDYOM_POISK = {"ждём Яндекс": "Яндекс", "ждём Google": "Google"}  # у каждого пути свой поисковик
+ZHDYOM = {**ZHDYOM_LYUDEY, **ZHDYOM_POISK}
 V_RABOTE, NE_NACHATO = "в работе", "не начато"
 VHOD_LATINICEY = {"a": "а", "b": "б"}
+ZACHET_DNEY = 90  # доказательству больше квартала: шаг проверяем заново, а не зачитываем
+ZACHET_SLOVA = "в пути Яндекса готово"
 POLYA_SHAGA = ("kod", "imya", "kto", "zachem", "gotovo", "dokazatelstvo", "kak")
 
 
@@ -90,9 +98,11 @@ def proverit_istochnik(d, koren=KOREN):
     for k in sorted({k for k in kody if kody.count(k) > 1}):
         osh.append("код шага повторяется: %s" % k)
     vse = shagi(d)
-    for st in list(ZHDYOM) + list(ZAKRYT) + [V_RABOTE, NE_NACHATO]:
+    for st in list(ZHDYOM_LYUDEY) + list(ZAKRYT) + [V_RABOTE, NE_NACHATO]:
         if st not in d["statusy"]:
             osh.append("в источнике нет статуса «%s», который знает скрипт" % st)
+    if not any(st in d["statusy"] for st in ZHDYOM_POISK):
+        osh.append("в источнике нет статуса ожидания поисковика: «%s»" % "» или «".join(ZHDYOM_POISK))
     for e in d["etapy"]:
         for s in e["shagi"]:
             for pole in POLYA_SHAGA:
@@ -108,6 +118,8 @@ def proverit_istochnik(d, koren=KOREN):
             for f in s.get("kak", []):
                 if not (Path(koren) / f).exists():
                     osh.append("%s: нет файла %s" % (s["kod"], f))
+            if "zachet" in s:
+                osh += _proverit_zachet(s)
         for k in e["vorota"]["shagi"]:
             if k not in vse or vse[k]["etap"] != e["kod"]:
                 osh.append("ворота этапа %s: шаг %s не из этого этапа" % (e["kod"], k))
@@ -164,6 +176,18 @@ def proverit_istochnik(d, koren=KOREN):
     return osh
 
 
+def _proverit_zachet(s):
+    """Зачёт из пути Яндекса: шаги названы верно, а неполный зачёт говорит, что осталось."""
+    chuzhie, z = shagi(istochnik()), s["zachet"]
+    osh = ["%s: в зачёте шаг %s, которого в пути Яндекса нет" % (s["kod"], k)
+           for k in z.get("shagi", []) if k not in chuzhie]
+    if not z.get("shagi"):
+        osh.append("%s: зачёт без шагов" % s["kod"])
+    if bool(z.get("polnyy")) == bool(z.get("ostalos")):
+        osh.append("%s: зачёт либо полный, либо с полем «ostalos»: что ещё сделать" % s["kod"])
+    return osh
+
+
 def _ssylki(d, kak):
     """Файлы шага ссылками от папки put/, с понятными именами."""
     imena = d.get("imena_faylov", {})
@@ -173,10 +197,11 @@ def _ssylki(d, kak):
 
 def sobrat_stranicu(d):
     """Источник -> текст put/shagi.md."""
+    fayl = d.get("fayl", ISTOCHNIK.name)
     vyhod = [
-        "# Шаги пути сайта",
+        "# %s" % d.get("zagolovok", "Шаги пути сайта"),
         "",
-        "Собрано из [put-sayta.json](put-sayta.json) командой `python scripts/put_sayta.py stranica`:",
+        "Собрано из [%s](%s) командой `%s`:" % (fayl, fayl, d.get("komanda", "python scripts/put_sayta.py stranica")),
         "правят источник, а не эту страницу. Как пользоваться путём: [README.md](README.md).",
         "Версия пути %s от %s." % (d["versiya"], d["obnovleno"]),
         "",
@@ -200,7 +225,8 @@ def sobrat_stranicu(d):
             kto = s["kto"] + (" + «да»" if s.get("da") else "") + (" · круг" if s.get("krug") else "")
             vyhod.append("| **%s** %s | %s | %s | %s | %s | %s | %s |" % (
                 s["kod"], s["imya"], s["zachem"], s["gotovo"], s["dokazatelstvo"], kto,
-                ", ".join(s.get("posle", [])) or "сразу", _ssylki(d, s["kak"])))
+                ", ".join(s.get("posle", [])) or "сразу",
+                _ssylki(d, s["kak"]) + ("; " + ", ".join(s["znaniya"]) if s.get("znaniya") else "")))
     vyhod += ["", "## Что повторяется по запросу", "",
               "Само по расписанию ничего не запускается ([механика](../SKILL.md)).", "",
               "| Процесс | Когда | Кто | Зачем | Начинается после | Как |", "|---|---|---|---|---|---|"]
@@ -452,7 +478,7 @@ def strokoy(k):
     chasti.append("держит %s" % k["derzhit"] + (", нужно «да» руководителя" if k["da"] and k["status"] not in ZHDYOM else ""))
     if k["srok"]:
         chasti.append("срок %s" % k["srok"] if k["prosrochen_dney"] <= 0 else
-                      "можно смотреть с %s" % k["srok"] if k["status"] == "ждём Яндекс" else
+                      "можно смотреть с %s" % k["srok"] if k["status"] in ZHDYOM_POISK else
                       "срок %s прошёл, %d дн. назад" % (k["srok"], k["prosrochen_dney"]))
     return "; ".join(chasti)
 
@@ -521,9 +547,11 @@ def k_nachat(d, a):
     put = Path(a.put)
     if put.exists():
         raise OshibkaPuti("%s уже есть, поверх не пишу" % put)
-    vhod = VHOD_LATINICEY.get(a.vhod.lower(), a.vhod.lower())
+    vhod = a.vhod or (list(d["vhody"])[0] if len(d["vhody"]) == 1 else "")  # один вход называть незачем
+    vhod = VHOD_LATINICEY.get(vhod.lower(), vhod.lower())
     if vhod not in d["vhody"]:
-        raise OshibkaPuti("вход «%s»: нужен «а» (сайт работает) или «б» (новый сайт или переезд)" % a.vhod)
+        raise OshibkaPuti("вход «%s»: нужен %s" % (a.vhod or "", " или ".join(
+            "«%s» (%s)" % (v, o["imya"][0].lower() + o["imya"][1:]) for v, o in d["vhody"].items())))
     zapisat(put, {"сайт": a.sayt, "вход": vhod, "начат": a.segodnya.isoformat()}, novye_ryady(d, vhod))
     print("Заведён %s: вход «%s», %s." % (put, vhod, d["vhody"][vhod]["imya"].lower()))
     return 0
@@ -571,6 +599,64 @@ def k_otmetit(d, a):
     return 0
 
 
+def _gotovo_ryadom(ch, chuzhie, s, r, segodnya):
+    """Готовые строки пути Яндекса под шаг s: (строки, закрыт ли зачёт целиком, свежи ли доказательства)."""
+    gotovye, vse_li = [], True
+    for kod in s["zachet"]["shagi"]:
+        svoi = [x for x in chuzhie if x["shag"] == kod]
+        if s.get("krug") and shagi(ch)[kod].get("krug"):  # круг к кругу: только то же направление
+            svoi = [x for x in svoi if r["napravlenie"] and x["napravlenie"].lower() == r["napravlenie"].lower()]
+        svoi_gotovye = [x for x in svoi if x["status"] == GOTOVO]
+        vse_li = vse_li and bool(svoi) and len(svoi_gotovye) == len(svoi)
+        gotovye += svoi_gotovye
+    daty = [tablicy.data_iz(x["data"]) for x in gotovye]
+    return gotovye, vse_li, all((segodnya - dt).days <= ZACHET_DNEY for dt in daty)
+
+
+def k_zachest(d, a):
+    """Сделанное для Яндекса второй раз не делаем: полный зачёт закрывает шаг, неполный говорит, что осталось."""
+    s_zachetom = [s for s in shagi(d).values() if s.get("zachet")]
+    if not s_zachetom:
+        raise OshibkaPuti("в этом пути нет шагов, которые зачитываются из пути Яндекса")
+    shapka, ryady = prochitat_i_proverit(d, a.put)
+    ch = istochnik()
+    shapka_ch, chuzhie = prochitat_i_proverit(ch, a.iz)
+    if shapka.get("сайт") and shapka_ch.get("сайт") and shapka["сайт"].lower() != shapka_ch["сайт"].lower():
+        raise OshibkaPuti("разные сайты: «%s» и «%s»" % (shapka["сайт"], shapka_ch["сайт"]))
+    zakryty, nachaty = [], []
+    for r in ryady:
+        s = shagi(d)[r["shag"]]
+        if not s.get("zachet") or r["status"] != NE_NACHATO:
+            continue  # что уже отмечено человеком или агентом, не трогаем
+        gotovye, vse_li, svezhie = _gotovo_ryadom(ch, chuzhie, s, r, a.segodnya)
+        if not gotovye:
+            continue
+        shagi_ch = ", ".join(dict.fromkeys(x["shag"] for x in gotovye))
+        if s["zachet"].get("polnyy") and vse_li and svezhie:
+            r.update({"status": GOTOVO, "data": max(x["data"] for x in gotovye), "sleduyushchee": "",
+                      "dokazatelstvo": "зачтено, путь Яндекса %s: %s" % (
+                          shagi_ch, "; ".join(dict.fromkeys(x["dokazatelstvo"] for x in gotovye)))})
+            zakryty.append(imya_ryada(d, r))
+        elif not r["sleduyushchee"] or r["sleduyushchee"].startswith(ZACHET_SLOVA):
+            ostalos = s["zachet"].get("ostalos") or "закрыть там же остальное"
+            if not svezhie:
+                ostalos = "проверить заново, отметке больше %d дней%s" % (
+                    ZACHET_DNEY, "; " + s["zachet"]["ostalos"] if s["zachet"].get("ostalos") else "")
+            r["sleduyushchee"] = "%s (%s), осталось: %s" % (ZACHET_SLOVA, shagi_ch, ostalos)
+            nachaty.append("%s: %s" % (imya_ryada(d, r), ostalos))
+    zapisat(a.put, shapka, ryady)
+    print("Зачтено целиком: %s." % (", ".join(zakryty) or "ничего"))
+    if nachaty:
+        print("Зачтено частью, осталось:")
+        print("\n".join("  - " + x for x in nachaty))
+    svoi = [n.lower() for n in _napravleniya(ryady)]
+    ryadom = [n for n in _napravleniya(chuzhie) if n.lower() not in svoi]
+    if ryadom:
+        print("В пути Яндекса есть направления: %s. Нужные добавьте командой napravlenie и зачтите ещё раз." % ", ".join(ryadom))
+    print(tekst_gde(sostoyanie(d, shapka, ryady, a.segodnya)))
+    return 0
+
+
 def k_gde(d, a):
     shapka, ryady = prochitat_i_proverit(d, a.put)
     s = sostoyanie(d, shapka, ryady, a.segodnya)
@@ -585,7 +671,8 @@ def k_svod(d, a):
         puti.append((imya.strip(), Path(put)) if znak else ("", Path(x)))  # имя возьмём из шапки файла
     if a.spisok:
         import storozh  # только здесь: сторож сам зовёт этот скрипт
-        puti += [(k["klinika"], Path(k["baza"]) / "seo" / "put.tsv") for k in storozh.spisok_klinik(a.spisok)]
+        svoy = Path(d.get("fayl_kliniki", "seo/put.tsv"))
+        puti += [(k["klinika"], Path(k["baza"]) / svoy) for k in storozh.spisok_klinik(a.spisok)]
     if not puti:
         raise OshibkaPuti("svod: назовите файлы put.tsv (можно «Имя=путь») или --spisok")
     sost, bez = [], []
@@ -607,21 +694,29 @@ def k_svod(d, a):
     return 3 if any(s["prosrocheno"] for s in sost) else 0
 
 
+def _papka_puti(a):
+    """Корень скилла и страница шагов у того источника, с которым запущены."""
+    put = Path(a.istochnik).resolve()
+    return put.parent.parent, STRANICA if put == ISTOCHNIK.resolve() else put.with_name("shagi.md")
+
+
 def k_proverka(d, a):
-    osh = proverit_istochnik(d)
-    if not osh and (not STRANICA.exists() or STRANICA.read_text(encoding="utf-8") != sobrat_stranicu(d)):
-        osh.append("put/shagi.md отстала от источника: python scripts/put_sayta.py stranica")
+    koren, stranica = _papka_puti(a)
+    osh = proverit_istochnik(d, koren)
+    if not osh and (not stranica.exists() or stranica.read_text(encoding="utf-8") != sobrat_stranicu(d)):
+        osh.append("put/shagi.md отстала от источника: %s" % d.get("komanda", "python scripts/put_sayta.py stranica"))
     print("\n".join(osh) if osh else "Путь цел: этапов %d, шагов %d, входов %d." % (
         len(d["etapy"]), len(shagi(d)), len(d["vhody"])))
     return 2 if osh else 0
 
 
 def k_stranica(d, a):
-    osh = proverit_istochnik(d)
+    koren, stranica = _papka_puti(a)
+    osh = proverit_istochnik(d, koren)
     if osh:
         raise OshibkaPuti("источник с ошибками, страницу не собираю:\n%s" % "\n".join("  - " + o for o in osh))
-    STRANICA.write_text(sobrat_stranicu(d), encoding="utf-8")
-    print("Собрано: %s" % STRANICA)
+    stranica.write_text(sobrat_stranicu(d), encoding="utf-8")
+    print("Собрано: %s" % stranica)
     return 0
 
 
@@ -632,6 +727,7 @@ def main(argv=None):
         except (AttributeError, ValueError):
             pass
     ap = argparse.ArgumentParser(description="Путь сайта: этап, следующий шаг, кого ждём.")
+    ap.add_argument("--istochnik", default=str(ISTOCHNIK), help="источник другого пути (по умолчанию put/put-sayta.json)")
     pod = ap.add_subparsers(dest="komanda", required=True)
 
     def komanda(imya, func, opisanie, put=True):
@@ -643,9 +739,9 @@ def main(argv=None):
         return p
 
     p = komanda("nachat", k_nachat, "завести файл пути")
-    p.add_argument("--vhod", required=True, help="а: сайт работает; б: новый сайт или переезд")
+    p.add_argument("--vhod", default="", help="а: сайт работает; б: новый сайт или переезд")
     p.add_argument("--sayt", default="", help="название клиники")
-    p = komanda("napravlenie", k_napravlenie, "добавить направление в круг 5.3–5.8")
+    p = komanda("napravlenie", k_napravlenie, "добавить направление в шаги по кругу")
     p.add_argument("imya")
     p = komanda("otmetit", k_otmetit, "записать статус шага")
     p.add_argument("shag")
@@ -655,6 +751,8 @@ def main(argv=None):
     p.add_argument("--srok", help="до какой даты, ГГГГ-ММ-ДД")
     p.add_argument("--kto", help="кто держит, если не роль шага")
     p.add_argument("--dokazatelstvo", help="файл, адрес или причина")
+    p = komanda("zachest", k_zachest, "зачесть то, что уже закрыто в пути Яндекса")
+    p.add_argument("--iz", required=True, help="файл пути Яндекса этой же клиники: seo/put.tsv")
     p = komanda("gde", k_gde, "этап, следующий шаг, кого ждём")
     p.add_argument("--json", action="store_true")
     p = komanda("svod", k_svod, "таблица всех сайтов", put=False)
@@ -668,7 +766,7 @@ def main(argv=None):
     if a.segodnya is None:
         ap.error("--segodnya: нужна дата ГГГГ-ММ-ДД")
     try:
-        return a.func(istochnik(), a)
+        return a.func(istochnik(a.istochnik), a)
     except OshibkaPuti as e:
         print("Ошибка: %s" % e, file=sys.stderr)
         return 2

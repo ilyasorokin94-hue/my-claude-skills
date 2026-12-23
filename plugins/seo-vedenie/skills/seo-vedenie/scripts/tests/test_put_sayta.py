@@ -414,6 +414,160 @@ class Svod(Put):
         self.assertIn("путь сайта не заведён (seo/put.tsv)", r["svedeniya"])
 
 
+class VtoroyPut(Put):
+    """Тем же счётом ведёт свой путь другой скилл: источник ключом --istochnik и зачёт из пути Яндекса."""
+
+    def setUp(self):
+        super().setUp()
+        self.yandex = self.papka / "seo" / "put.tsv"
+        self.put = self.papka / "seo" / "google" / "put-google.tsv"
+        self.koren = self.papka / "skill"
+        (self.koren / "put").mkdir(parents=True)
+        (self.koren / "put" / "list.md").write_text("лист", encoding="utf-8")
+        self.ist = self.koren / "put" / "put-google.json"
+        self.g = self.istochnik_google()
+        self.ist.write_text(json.dumps(self.g, ensure_ascii=False), encoding="utf-8")
+
+    def istochnik_google(self):
+        def shag(kod, posle=(), **eshcho):
+            return dict({"kod": kod, "imya": "Шаг " + kod, "kto": "агент", "posle": list(posle), "zachem": "затем",
+                         "gotovo": "готово", "dokazatelstvo": "файл", "kak": ["put/list.md"]}, **eshcho)
+
+        def etap(kod, imya, shagi_etapa):
+            return {"kod": kod, "imya": imya, "vopros": "?", "agentstvo": "аудит", "klinike": "лист",
+                    "vorota": {"tekst": "всё закрыто", "shagi": [shagi_etapa[-1]["kod"]]}, "shagi": shagi_etapa}
+
+        d = copy.deepcopy(self.d)
+        d.update({
+            "zagolovok": "Шаги второго пути", "fayl": "put-google.json", "komanda": "python put_google.py stranica",
+            "fayl_kliniki": "seo/google/put-google.tsv", "processy": [],
+            "etapy": [
+                etap("1", "Доступ", [
+                    shag("1.1", zachet={"shagi": ["1.2"], "polnyy": True}),
+                    shag("1.2", ["1.1"], zachet={"shagi": ["3.1"], "ostalos": "право на показ"})]),
+                etap("2", "Страницы", [
+                    shag("2.1", ["1.2"], krug=True, zachet={"shagi": ["5.3"], "polnyy": True}),
+                    shag("2.2", ["2.1"], krug=True)])],
+            "vhody": {"а": {"imya": "Сайт уже работает", "kogda": "сайт открыт",
+                            "poryadok": ["1.1", "1.2", "2.1", "2.2"]}}})
+        d["statusy"] = json.loads(json.dumps(d["statusy"], ensure_ascii=False).replace("ждём Яндекс", "ждём Google"))
+        return d
+
+    def google(self, *argv, den=DEN):
+        return tiho(["--istochnik", str(self.ist)] + list(argv) + ["--segodnya", den.isoformat()])
+
+    def zavesti(self, sayt="Пример"):
+        for kod, vyvod in (
+                tiho(["nachat", str(self.yandex), "--vhod", "а", "--sayt", "Пример"] + SEGODNYA),
+                tiho(["napravlenie", str(self.yandex), "Имплантация"] + SEGODNYA),
+                self.google("nachat", str(self.put), "--sayt", sayt),
+                self.google("napravlenie", str(self.put), "Имплантация")):
+            self.assertEqual(kod, 0, vyvod)
+
+    def yandex_gotov(self, shag, *argv):
+        kod, vyvod = tiho(["otmetit", str(self.yandex), shag, "--status", "готово",
+                           "--dokazatelstvo", "файл " + shag] + list(argv) + SEGODNYA)
+        self.assertEqual(kod, 0, vyvod)
+
+    def zachest(self, den=DEN):
+        return self.google("zachest", str(self.put), "--iz", str(self.yandex), den=den)
+
+    def ryad(self, shag):
+        return next(r for r in ps.prochitat(self.put)[1] if r["shag"] == shag)
+
+    def test_svoy_istochnik_i_svoya_stranica(self):
+        self.assertEqual(ps.proverit_istochnik(self.g, self.koren), [])
+        svoya = ps.STRANICA.read_text(encoding="utf-8")
+        kod, vyvod = self.google("proverka")
+        self.assertEqual(kod, 2, vyvod)
+        self.assertIn("python put_google.py stranica", vyvod, "подсказка зовёт не ту команду")
+        self.assertEqual(self.google("stranica")[0], 0)
+        self.assertEqual(self.google("proverka")[0], 0)
+        stranica = (self.koren / "put" / "shagi.md").read_text(encoding="utf-8")
+        self.assertTrue(stranica.startswith("# Шаги второго пути"), stranica[:80])
+        self.assertEqual(ps.STRANICA.read_text(encoding="utf-8"), svoya, "страница пути Яндекса затёрта")
+
+    def test_polomki_zacheta_vidny(self):
+        def slomat(**zachet):
+            d = copy.deepcopy(self.g)
+            d["etapy"][0]["shagi"][0]["zachet"] = zachet
+            return " | ".join(ps.proverit_istochnik(d, self.koren))
+
+        self.assertIn("9.9, которого в пути Яндекса нет", slomat(shagi=["9.9"], polnyy=True))
+        self.assertIn("зачёт без шагов", slomat(shagi=[], polnyy=True))
+        self.assertIn("либо полный, либо", slomat(shagi=["1.2"], polnyy=True, ostalos="ещё"))
+        self.assertIn("либо полный, либо", slomat(shagi=["1.2"]))
+
+    def test_odin_vhod_i_svoy_poiskovik(self):
+        kod, vyvod = self.google("nachat", str(self.put), "--sayt", "Пример")  # вход один: спрашивать нечего
+        self.assertEqual(kod, 0, vyvod)
+        zhdat = ["otmetit", str(self.put), "1.1", "--chto", "переобход", "--srok", "2026-03-20", "--status"]
+        self.assertEqual(self.google(*zhdat, "ждём Яндекс")[0], 2, "чужой поисковик принят")
+        kod, vyvod = self.google(*zhdat, "ждём Google")
+        self.assertEqual(kod, 0, vyvod)
+        self.assertIn("Google", self.google("gde", str(self.put))[1])
+        self.assertEqual(self.google("gde", str(self.put), den=date(2026, 3, 25))[0], 3, "срок прошёл молча")
+
+    def test_zachet_celikom_i_chastyu(self):
+        self.zavesti()
+        self.yandex_gotov("1.2")
+        self.yandex_gotov("3.1")
+        kod, vyvod = self.zachest()
+        self.assertEqual(kod, 0, vyvod)
+        r = self.ryad("1.1")
+        self.assertEqual((r["status"], r["data"]), ("готово", DEN.isoformat()))
+        self.assertIn("зачтено, путь Яндекса 1.2: файл 1.2", r["dokazatelstvo"])
+        r = self.ryad("1.2")
+        self.assertEqual(r["status"], "не начато", "неполный зачёт закрыл шаг")
+        self.assertIn("осталось: право на показ", r["sleduyushchee"])
+        self.assertIn("право на показ", vyvod)
+        do = self.put.read_text(encoding="utf-8")
+        self.assertEqual(self.zachest()[0], 0)
+        self.assertEqual(self.put.read_text(encoding="utf-8"), do, "второй зачёт изменил файл")
+
+    def test_zachet_ne_trogaet_otmechennoe(self):
+        self.zavesti()
+        self.yandex_gotov("1.2")
+        self.google("otmetit", str(self.put), "1.1", "--status", "в работе", "--chto", "проверяю сам")
+        self.assertEqual(self.zachest()[0], 0)
+        r = self.ryad("1.1")
+        self.assertEqual((r["status"], r["sleduyushchee"]), ("в работе", "проверяю сам"))
+
+    def test_staroe_dokazatelstvo_ne_zakryvaet(self):
+        self.zavesti()
+        self.yandex_gotov("1.2")
+        self.yandex_gotov("3.1")
+        pozzhe = date.fromordinal(DEN.toordinal() + ps.ZACHET_DNEY + 1)
+        self.assertEqual(self.zachest(den=pozzhe)[0], 0)
+        self.assertEqual(self.ryad("1.1")["status"], "не начато")
+        self.assertIn("проверить заново", self.ryad("1.1")["sleduyushchee"])
+        self.assertIn("право на показ", self.ryad("1.2")["sleduyushchee"], "потеряно, что осталось")
+
+    def test_krug_tolko_k_svoemu_napravleniyu(self):
+        self.zavesti()
+        kod, vyvod = tiho(["napravlenie", str(self.yandex), "Брекеты"] + SEGODNYA)
+        self.assertEqual(kod, 0, vyvod)
+        self.yandex_gotov("5.3", "--napravlenie", "Брекеты")
+        kod, vyvod = self.zachest()
+        r = self.ryad("2.1")
+        self.assertEqual((r["status"], r["sleduyushchee"]), ("не начато", ""), "зачли чужое направление")
+        self.assertIn("Брекеты", vyvod, "о направлении, которого нет в этом пути, не сказано")
+        self.yandex_gotov("5.3", "--napravlenie", "Имплантация")
+        self.assertEqual(self.zachest()[0], 0)
+        self.assertEqual(self.ryad("2.1")["status"], "готово")
+
+    def test_raznye_sayty_i_put_bez_zacheta(self):
+        self.zavesti(sayt="Другая")
+        self.yandex_gotov("1.2")
+        do = self.put.read_text(encoding="utf-8")
+        kod, vyvod = self.zachest()
+        self.assertEqual(kod, 2, vyvod)
+        self.assertIn("разные сайты", vyvod)
+        self.assertEqual(self.put.read_text(encoding="utf-8"), do, "отказ не должен менять файл")
+        kod, vyvod = tiho(["zachest", str(self.yandex), "--iz", str(self.yandex)] + SEGODNYA)
+        self.assertEqual(kod, 2, "у пути Яндекса зачитывать не из чего")
+
+
 class ListFaktov(unittest.TestCase):
     """Проверка текста читает лист фактов целиком: в пустом шаблоне не должно быть ни цифр, ни слов-пропусков."""
 

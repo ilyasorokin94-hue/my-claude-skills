@@ -222,6 +222,9 @@ def hot_raz(tab):
 
 def plan(voprosy, sistemy, gorod, ustroystvo, prob, data, imya):
     """(строки снимка, замечания к списку)."""
+    pusto = [r["вопрос"] for r in voprosy if re.search(r"[{\[][^}\]]*[}\]]", r.get("вопрос", ""))]
+    if pusto:
+        raise ValueError("в вопросах остались места для подстановки, впиши город, район и название: %s" % "; ".join(pusto[:3]))
     zam, vidno, gotovo = [], {}, []
     for r in voprosy:
         v, g = r.get("вопрос", ""), r.get("группа", "").lower().replace("+", " и ").replace("  ", " ")

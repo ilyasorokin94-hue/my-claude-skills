@@ -342,6 +342,24 @@ class Plan(Osnova):
         self.assertEqual(self.zapusk("schet", self.papka / "s.tsv", *IMYA)[0], 2)
         self.assertEqual(self.plan(self.voprosy(("Цена", "цена")))[0], 2)
 
+    def test_nezapolnennyy_shablon_ne_beret(self):
+        kod, vyvod = self.plan(self.voprosy(("поставить имплант в {город}", "услуга и место")))
+        self.assertEqual(kod, 2)
+        self.assertIn("места для подстановки", vyvod)
+        self.assertFalse((self.papka / "s.tsv").exists())
+
+    def test_shablon_voprosov_podhodit(self):
+        shablon = Path(__file__).resolve().parents[2] / "shablony" / "voprosy.tsv"
+        tekst = shablon.read_text(encoding="utf-8")
+        for chto, chem in (("{город}", "Казани"), ("{район}", "на Баумана"), ("{клиника}", "Белая Лилия")):
+            tekst = tekst.replace(chto, chem)
+        put = self.papka / "voprosy-iz-shablona.tsv"
+        put.write_text(tekst, encoding="utf-8")
+        kod, vyvod = self.plan(put)
+        self.assertEqual(kod, 0)
+        self.assertIn("проб 60", vyvod)
+        self.assertNotIn("Проверь", vyvod)
+
     def test_potolok(self):
         v = self.voprosy(("Сколько стоит имплант?", "цена"))
         self.assertEqual(self.plan(v, "--cena", 10)[0], 3)
