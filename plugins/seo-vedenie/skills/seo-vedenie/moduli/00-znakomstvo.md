@@ -86,7 +86,7 @@
 ### 4. Кабинеты
 
 Все шаги [Я1–Я15](../spravochnik/shagi-yandex.md) и
-[G1–G12](../spravochnik/shagi-google.md). Всё снимается в этом же
+[G1–G11](../spravochnik/shagi-google.md). Всё снимается в этом же
 запуске: сначала `scripts/sbor_api.sh` по всем группам карты запросов, потом
 Chrome для пунктов «Полного прохода» без API ([компас 2](../kompas/02-istochniki-i-zamery.md)).
 При знакомстве ещё сверь список счётчиков в Вебмастере с кодом сайта и

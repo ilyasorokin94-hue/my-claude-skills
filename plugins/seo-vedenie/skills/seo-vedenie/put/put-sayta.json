@@ -1,6 +1,6 @@
 {
- "versiya": "1.0.0",
- "obnovleno": "2026-12-22",
+ "versiya": "1.0.1",
+ "obnovleno": "23.12.2026",
  "opisanie": "Путь сайта стоматологии: порядок этапов, ворота и шаги SEO-ведения. Сначала Яндекс, Google вторым заходом. Только сайт: карточки в картах сюда не входят. Из этого файла собирается put/shagi.md, руками правят только его.",
  "roli": {
   "агент": "снимает цифры, думает, пишет ТЗ и тексты; на сайте ничего не меняет",
@@ -955,9 +955,9 @@
    "vopros": "Те же страницы, второй поисковик: где не хватает индекса, скорости и веса?",
    "agentstvo": "второй поисковик",
    "klinike": "отдельная строка по Google в отчёте",
-   "krug": "Второй заход. Цифры Google снимаем с первого дня вместе с Яндексом, решения до этого этапа строим по Яндексу. Что готово и что собрать: put/google.md.",
+   "krug": "Второй заход: работу ведёт скилл seo-google, здесь отмечаем итог. Цифры Google снимаем с первого дня вместе с Яндексом. Стык двух путей: put/google.md.",
    "vorota": {
-    "tekst": "методика ещё собирается",
+    "tekst": "отметки приходят из пути seo-google",
     "shagi": []
    },
    "shagi": [
@@ -972,8 +972,8 @@
      "gotovo": "по каждой нужной странице известно, есть ли она в Google (проверка URL); для выпавших сделано: ссылки с других страниц и просьба проверить страницу (запрос индексации)",
      "dokazatelstvo": "seo/etalon-url.tsv, столбец «Google»",
      "kak": [
-      "spravochnik/shagi-google.md",
-      "put/google.md"
+      "put/google.md",
+      "spravochnik/shagi-google.md"
      ]
     },
     {
@@ -1001,8 +1001,8 @@
      "gotovo": "известно, сколько сайтов ссылается на клинику и на лидеров; на квартал есть цель в штуках без покупки ссылок",
      "dokazatelstvo": "отчёт пересмотра, «План на квартал»",
      "kak": [
-      "spravochnik/shagi-google.md",
-      "put/google.md"
+      "put/google.md",
+      "spravochnik/shagi-google.md"
      ]
     },
     {
@@ -1016,6 +1016,7 @@
      "gotovo": "главная и образец страницы услуги проходят проверку скорости Google на телефоне (Core Web Vitals, зелёная зона)",
      "dokazatelstvo": "отчёт с датой в seo/dannye/",
      "kak": [
+      "put/google.md",
       "spravochnik/shagi-google.md"
      ]
     }
@@ -1097,7 +1098,7 @@
   "put/spros-i-karta.md": "спрос и карта страниц",
   "put/stranicy-uslug.md": "страницы услуг",
   "put/stomatologiya.md": "стоматология",
-  "put/google.md": "Google: что готово",
+  "put/google.md": "Google: стык с seo-google",
   "kompas/01-kak-rastet-sayt-v-poiske.md": "компас 1",
   "kompas/02-istochniki-i-zamery.md": "компас 2",
   "kompas/03-granicy.md": "компас 3",
