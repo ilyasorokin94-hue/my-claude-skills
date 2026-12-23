@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Пускает ли сайт роботов Google и нейросетей: семь проверок до любых работ.
 
-1. robots.txt по правилам Google, с кодом ответа самого файла.
+1. robots.txt по правилам Google, с кодом ответа самого файла; тот же файл под
+   именем каждого робота: защита может закрыть и его, тогда правок никто не увидит.
 2. Роботы по назначению: поиск, ответы нейросетей, заход по просьбе человека,
    обучение. Запрет на обучение не ошибка, это решение владельца.
 3. Не закрыты ли от Googlebot стили и скрипты самого сайта.
@@ -78,14 +79,14 @@ def sklonenie(n, odin, dva, pyat):
 
 # 1. robots.txt
 
-def prochitat_robots(koren, otkryt):
+def prochitat_robots(koren, otkryt, ua=zg.UA_SVOY):
     """Сайт -> {"status", "kod", "razbor", "pochemu"}.
 
     status: ok (прочитан); net (4xx, ограничений нет); oshibka (429 и 5xx: Google
     сначала останавливает обход, потом до 30 дней живёт по последней удачной
     копии); neizvestno (ответа нет: сеть, сертификат, наш адрес не пускают).
     """
-    o = otkryt(koren + "/robots.txt", zg.UA_SVOY)
+    o = otkryt(koren + "/robots.txt", ua)
     if o.kod == 0:
         return {"status": "neizvestno", "kod": 0, "razbor": None, "pochemu": o.oshibka}
     if o.kod == 200:
@@ -97,6 +98,42 @@ def prochitat_robots(koren, otkryt):
     if o.kod == 429 or o.kod >= 500:
         return {"status": "oshibka", "kod": o.kod, "razbor": None, "pochemu": "ответ %d" % o.kod}
     return {"status": "net", "kod": o.kod, "razbor": rb.razobrat(""), "pochemu": "ответ %d" % o.kod}
+
+
+def robots_pod_imenami(koren, robots, otkryt, itog, roboty, pauza):
+    """Какой robots.txt получает каждый робот -> {имя: ответ как у prochitat_robots}.
+
+    Хуже нашего ответа только три случая: связь оборвана дважды, ошибка сервера,
+    отказ 4xx при живом файле. Причина почти всегда защита хостинга.
+    """
+    svoi, huzhe = {}, {}
+    if robots["status"] in ("neizvestno", "oshibka"):
+        return svoi                                  # файл не открылся и нам, сравнивать не с чем
+    adres = koren + "/robots.txt"
+    for r in roboty:
+        if r.ua is None:
+            continue
+        x = prochitat_robots(koren, otkryt, r.ua)
+        if x["status"] == "neizvestno":              # один обрыв бывает случайным
+            x = prochitat_robots(koren, otkryt, r.ua)
+        if x["status"] == "neizvestno":
+            chto = "сервер дважды оборвал связь"
+        elif x["status"] == "oshibka" or (x["status"] == "net" and robots["status"] == "ok"):
+            chto = "ответ %d" % x["kod"]
+        else:
+            chto, svoi[r.imya] = "", x
+        itog.stroka(adres, "robots.txt под именем робота", NET if chto else DA, chto or "файл открыт",
+                    r.imya, r.naznachenie)
+        if chto:
+            vazhnost = (SVEDENIE if r.naznachenie == rb.OBUCHENIE else
+                        KRASNOE if r.vazhnyy and not chto.startswith("ответ 4") else ZHELTOE)
+            huzhe.setdefault((vazhnost, chto), []).append(r.imya)
+        if pauza:
+            time.sleep(pauza)
+    for (vazhnost, chto), imena in huzhe.items():
+        itog.pomeha(vazhnost, "сам robots.txt закрыт от %s: %s" % (", ".join(imena), chto),
+                    "снять в защите хостинга или CDN: пока файл закрыт, робот не видит в нём ни запретов, ни разрешений")
+    return svoi
 
 
 def itog_robots(robots, url, robot):
@@ -112,10 +149,11 @@ def itog_robots(robots, url, robot):
     return NET, "%s (%s)" % (v["pravilo"], gde)
 
 
-def proverit_robots(url, robots, itog):
+def proverit_robots(url, robots, itog, svoi=None):
+    """svoi: robots.txt, который отдали самому роботу (robots_pod_imenami)."""
     zakryty = {}
     for r in rb.ROBOTY:
-        vyvod, pochemu = itog_robots(robots, url, r)
+        vyvod, pochemu = itog_robots((svoi or {}).get(r.imya, robots), url, r)
         itog.stroka(url, "robots.txt", vyvod, pochemu, r.imya, r.naznachenie)
         if vyvod == NET:
             zakryty[r.imya] = pochemu
@@ -404,7 +442,7 @@ def put(url):
     return (ch.path or "/") + ("?" + ch.query if ch.query else "")
 
 
-def proverit_adres(url, robots, otkryt, itog, est, roboty, pauza):
+def proverit_adres(url, robots, otkryt, itog, est, roboty, pauza, svoi=None):
     """Все проверки одной страницы. Возвращает краткие сведения или None."""
     o = otkryt(url, zg.UA_BRAUZER)
     if o.kod == 0:
@@ -425,7 +463,7 @@ def proverit_adres(url, robots, otkryt, itog, est, roboty, pauza):
     if o.put and klyuch(o.url) != klyuch(url):
         itog.pomeha(SVEDENIE, "%s ведёт на %s" % (put(url), put(o.url)), "проверяем конечную страницу")
     konec = o.url
-    proverit_robots(konec, robots, itog)
+    proverit_robots(konec, robots, itog, svoi)
     proverit_resursy(konec, s, robots, itog)
     proverit_zaprety(konec, o, s, itog)
     cen = proverit_tekst(konec, o, s, itog, est)
@@ -524,6 +562,7 @@ def main(argv=None, otkryt=zg.otkryt, segodnya=None, vyvod=print):
                 {"ok": DA, "net": DA, "oshibka": NET, "neizvestno": NEIZV}[robots["status"]],
                 robots["pochemu"] or "ответ 200")
     zamechaniya_robots(robots, itog)
+    svoi = {} if a.bez_imen else robots_pod_imenami(koren, robots, otkryt, itog, rb.ROBOTY, a.pauza)
     stranicy = []
     for i, url in enumerate(adresa):
         if a.bez_imen:
@@ -532,7 +571,7 @@ def main(argv=None, otkryt=zg.otkryt, segodnya=None, vyvod=print):
             roboty = rb.ROBOTY
         else:
             roboty = (rb.PO_IMENI["Googlebot"], rb.PO_IMENI["OAI-SearchBot"])
-        x = proverit_adres(url, robots, otkryt, itog, a.est if i == 0 else (), roboty, a.pauza)
+        x = proverit_adres(url, robots, otkryt, itog, a.est if i == 0 else (), roboty, a.pauza, svoi)
         if x:
             stranicy.append(x)
     karta = prochitat_karty(koren, robots, otkryt)

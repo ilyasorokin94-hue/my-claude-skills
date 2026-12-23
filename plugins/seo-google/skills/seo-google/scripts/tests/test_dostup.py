@@ -41,8 +41,9 @@ class Sayt:
     """Подставной сайт: адрес -> ответ, а для имени робота можно задать свой."""
 
     def __init__(self, robots="User-agent: *\nAllow: /\nSitemap: https://klinika.ru/sitemap.xml\n",
-                 stranica=None, robots_kod=200, po_imeni=None, kart=None):
+                 stranica=None, robots_kod=200, po_imeni=None, kart=None, fayl_po_imeni=None):
         self.po_imeni, self.zaprosy = po_imeni or {}, []
+        self.fayl_po_imeni = fayl_po_imeni or {}      # имя робота -> его ответ на /robots.txt
         url = "https://klinika.ru/implantaciya/"
         kart = kart if kart is not None else karta([url] + ["https://klinika.ru/p%d/" % i for i in range(6)])
         self.otvety = {
@@ -53,7 +54,8 @@ class Sayt:
 
     def __call__(self, url, ua=zg.UA_BRAUZER, **_):
         self.zaprosy.append((url, ua))
-        for imya, chto in self.po_imeni.items():
+        fayl = url.endswith("/robots.txt")
+        for imya, chto in (self.fayl_po_imeni if fayl else self.po_imeni).items():
             r = rb.PO_IMENI[imya]
             if ua == r.ua:
                 return chto.pop(0) if isinstance(chto, list) else chto
@@ -135,6 +137,42 @@ class RobotsTxt(unittest.TestCase):
         _, tekst, tabl = pusk(Sayt("User-agent: *\nDisallow: /css/\nAllow: /"))
         self.assertEqual(nayti(tabl, "стили и скрипты", "Googlebot")["itog"], d.NET)
         self.assertIn("закрыты стили или скрипты", tekst)
+
+
+class RobotsPodImenem(unittest.TestCase):
+    """Сам robots.txt просим под именем каждого робота."""
+    NAS = "https://klinika.ru/robots.txt"
+
+    def test_zashchita_zakryla_fayl(self):
+        kod, tekst, tabl = pusk(Sayt(fayl_po_imeni={"OAI-SearchBot": otvet(403, "нет", url=self.NAS)}))
+        self.assertEqual(nayti(tabl, "robots.txt под именем робота", "OAI-SearchBot")["itog"], "нет")
+        self.assertIn("сам robots.txt закрыт от OAI-SearchBot: ответ 403", tekst)
+        self.assertEqual(kod, 0)                      # файл закрыт, но страница роботу открыта
+
+    def test_obryv_dvazhdy_i_oshibka_servera(self):
+        net = zg.Otvet(0, self.NAS, [], Message(), b"", "обрыв")
+        kod, tekst, _ = pusk(Sayt(fayl_po_imeni={"Googlebot": otvet(503, "", url=self.NAS), "OAI-SearchBot": net}))
+        self.assertEqual(kod, 3)
+        self.assertIn("сам robots.txt закрыт от Googlebot: ответ 503", tekst)
+        self.assertIn("сам robots.txt закрыт от OAI-SearchBot: сервер дважды оборвал связь", tekst)
+
+    def test_odin_obryv_ne_zapret(self):
+        net = zg.Otvet(0, self.NAS, [], Message(), b"", "обрыв")
+        zhivoy = otvet(200, "User-agent: *\nAllow: /\n", url=self.NAS)
+        kod, tekst, tabl = pusk(Sayt(fayl_po_imeni={"Googlebot": [net, zhivoy, zhivoy]}))
+        self.assertEqual((kod, nayti(tabl, "robots.txt под именем робота", "Googlebot")["itog"]), (0, "да"))
+        self.assertNotIn("сам robots.txt закрыт", tekst)
+
+    def test_robotu_dayut_drugoy_fayl(self):
+        svoy = otvet(200, "User-agent: *\nDisallow: /\n", url=self.NAS)
+        kod, _, tabl = pusk(Sayt(fayl_po_imeni={"OAI-SearchBot": svoy}))
+        self.assertEqual((kod, nayti(tabl, "robots.txt", "OAI-SearchBot")["itog"]), (3, "нет"))
+        self.assertEqual(nayti(tabl, "robots.txt", "Googlebot")["itog"], "да")
+
+    def test_oshibka_vsem_bez_lishnih_zaprosov(self):
+        sayt = Sayt(robots_kod=503)
+        pusk(sayt)
+        self.assertEqual(sum(u == self.NAS for u, _ in sayt.zaprosy), 1)
 
 
 class PodImenem(unittest.TestCase):
