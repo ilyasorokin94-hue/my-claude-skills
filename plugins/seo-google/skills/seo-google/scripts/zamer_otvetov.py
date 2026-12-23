@@ -5,7 +5,8 @@
 вносит ответ в таблицу, скрипт готовит эту таблицу и считает по ней.
 
   plan    из списка вопросов делает пустую таблицу снимка и проверяет сам список
-  schet   считает один снимок: где назвали, где дали ссылку, кого взяли вместо нас
+  schet   считает один снимок: где назвали, где дали ссылку, кого взяли вместо нас,
+          и печатает готовую строку для таблицы отчёта
   sravni  сравнивает два снимка по одним и тем же вопросам
 
 Правила счёта:
@@ -13,6 +14,10 @@
 - нет ответа нейросети в выдаче: вопрос уходит из знаменателя, а не в «нас нет»;
 - пустая клетка значит «не проверено», а не «нет»;
 - рядом с каждой долей число вопросов и коридор, меньше 10 вопросов: без процентов;
+- тридцать разных вопросов по одной пробе точнее, чем десять по три; три пробы
+  нужны только для вывода об одном отдельном вопросе;
+- главная доля берётся среди ответов, где нейросеть вообще назвала хоть одну клинику;
+- внешних сайтов в ответе стало меньше у всех: поменялась система, а не страница;
 - название ищется в тексте ответа, найденные фразы печатаются: бывают тёзки;
 - окно и API, разные города и устройства вместе не складываются.
 
@@ -20,7 +25,9 @@
 Группы: цена, услуга, услуга и место, вопрос, симптом, выбор клиники, имя.
 Столбцы снимка: дата, система, способ, город, устройство, группа, вопрос, проба,
 ответ (есть / нет / ошибка), текст или файл с текстом, источники через пробел
-(ссылок в ответе нет: написать «нет»).
+(ссылок в ответе нет: написать «нет»). Необязательные столбцы: модель, искала
+(да / нет: ходила ли в сеть), клиники (кого назвала, через запятую, или «нет»),
+как названа (посоветовали / просто назвали / с оговоркой).
 
 Примеры:
   python zamer_otvetov.py plan voprosy.tsv --sistemy "Google обзор,ChatGPT,Алиса" --gorod Казань --vyhod 2026-12-23.tsv
@@ -44,13 +51,15 @@ from lib import zagruzka as zg  # noqa: E402
 from lib.statistika import sluchayno, wilson  # noqa: E402
 from lib.tipy import tip_stranicy  # noqa: E402
 
-POLYA = ("дата", "система", "способ", "город", "устройство", "группа", "вопрос", "проба", "ответ", "текст", "файл",
-         "источники", "примечание")
+POLYA = ("дата", "система", "модель", "способ", "город", "устройство", "группа", "вопрос", "проба", "ответ", "искала",
+         "клиники", "как названа", "текст", "файл", "источники", "примечание")
 GRUPPY = ("цена", "услуга", "услуга и место", "вопрос", "симптом", "выбор клиники")
 IMYA = "имя"
-PROB = 3                    # запусков на вопрос
+PROB = 1                    # запусков на вопрос: доля точнее от новых вопросов, а не от повторов
+PROB_OB_ODNOM = 3           # столько нужно, чтобы судить об одном отдельном вопросе
 MALO_VOPROSOV = 10          # меньше: только «3 из 8», без процентов
-NUZHNO_VOPROSOV = 20
+NUZHNO_VOPROSOV, LUCHSHE_VOPROSOV = 20, 30
+VNESHNIH_SDVIG = 0.25       # внешних сайтов в ответах стало на четверть меньше или больше: это уже перемена у системы
 MALO_PEREMEN = 6            # меньше перемен в одну сторону случайность не исключают
 RANO_DNEY, PRAVKI_DNEY = 7, 28
 TELEFON = re.compile(r"(?:\+7|\b8)[\s(-]*\d{3}[\s)-]*\d{3}[\s-]?\d{2}[\s-]?\d{2}")
@@ -60,7 +69,10 @@ SSYLKA = re.compile(r"\[([^\]]*)\]\((https?://[^\s)]+)\)|(https?://[^\s<>()\"'»
 IMYA_SAYTA = re.compile(r"(?:www\.)?[\w-]+(?:\.[\w-]+)+/?$")
 NE_ZNAET = re.compile(r"не (?:удалось )?на(?:ш[её]л|шла|йти|йден)|нет (?:данных|информации|сведений)|не могу подтвердить", re.I)
 
-Proba = namedtuple("Proba", "data razrez gruppa vopros nomer otvet tekst istochniki iz_teksta")
+SVOI_PLOSHCHADKI = {"google", "googleusercontent", "yandex"}
+SVOI_KOROTKIE = {"ya.ru", "g.co", "goo.gl", "share.google"}
+
+Proba = namedtuple("Proba", "data razrez gruppa vopros nomer otvet tekst istochniki iz_teksta model iskala kliniki kak")
 Razrez = namedtuple("Razrez", "sistema sposob gorod ustroystvo")
 
 
@@ -113,8 +125,11 @@ def prochitat_snimok(put):
             ist, iz_teksta = " ".join(adresa), iz_teksta + 1
         ist = None if not ist else [] if ist.lower() == "нет" else [x for x in re.split(r"[\s,;]+", ist) if "." in x]
         razrez = Razrez(r["система"], r.get("способ") or "окно", r.get("город", ""), r.get("устройство", ""))
+        kto = r.get("клиники", "")
+        kto = None if not kto else [] if kto.lower() == "нет" else [x.strip() for x in re.split(r"[,;]", kto) if x.strip()]
         proby.append(Proba(r.get("дата", ""), razrez, r.get("группа", "").lower() or "без группы", r["вопрос"],
-                           r.get("проба", ""), otvet, tekst or None, ist, svoi_ssylki))
+                           r.get("проба", ""), otvet, tekst or None, ist, svoi_ssylki, r.get("модель", ""),
+                           r.get("искала", "").lower(), kto, r.get("как названа", "").lower()))
     if pusto:
         zam.append("не заполнено строк: %d, в счёт не вошли" % pusto)
     if iz_teksta:
@@ -145,8 +160,33 @@ def nash(adres, nashi):
 
 
 def nazvana(proba, imya):
-    """True, False или None, если текста ответа нет."""
-    return None if proba.tekst is None or imya is None else bool(imya.search(_gladko(proba.tekst)))
+    """True, False или None, если нет ни текста ответа, ни списка названных клиник."""
+    if imya is None or proba.tekst is None and proba.kliniki is None:
+        return None
+    return bool(imya.search(_gladko("%s\n%s" % (proba.tekst or "", "\n".join(proba.kliniki or [])))))
+
+
+def sredi_nazvannyh(proba, imya):
+    """Названа ли наша там, где нейросеть вообще назвала хоть одну клинику; иначе None."""
+    return nazvana(proba, imya) if proba.kliniki else None
+
+
+def svoya_ploshchadka(adres):
+    """Карты, поиск и справка самой системы: это не внешний сайт."""
+    h = domen(adres)
+    return h in SVOI_KOROTKIE or h.endswith(".goo.gl") or bool(SVOI_PLOSHCHADKI & set(h.split(".")[:-1]))
+
+
+def vneshnie(proba):
+    """Сколько разных внешних сайтов в ответе; None, если источники не записаны."""
+    if proba.otvet != "есть" or proba.istochniki is None:
+        return None
+    return len({domen(a) for a in proba.istochniki if not svoya_ploshchadka(a)})
+
+
+def srednee(proby):
+    chisla = [v for v in map(vneshnie, proby) if v is not None]
+    return (sum(chisla) / len(chisla), len(chisla)) if chisla else (None, 0)
 
 
 def procitirovana(proba, nashi):
@@ -199,7 +239,11 @@ def plan(voprosy, sistemy, gorod, ustroystvo, prob, data, imya):
         gotovo.append((g, v))
     bez = [x for x in gotovo if x[0] != IMYA]
     if len(bez) < NUZHNO_VOPROSOV:
-        zam.append("вопросов без названия %d, нужно %d–30: на меньшем числе коридор широкий" % (len(bez), NUZHNO_VOPROSOV))
+        zam.append("вопросов без названия %d, нужно %d–%d: на меньшем числе коридор широкий" % (
+            len(bez), NUZHNO_VOPROSOV, LUCHSHE_VOPROSOV))
+    if prob > 1 and len(bez) < LUCHSHE_VOPROSOV:
+        zam.append("проб на вопрос %d при %d вопросах: сначала доведи список до %d, новые вопросы уточняют долю лучше повторов" % (
+            prob, len(bez), LUCHSHE_VOPROSOV))
     if len(gotovo) - len(bez) < 3:
         zam.append("вопросов с названием клиники %d, добавь до пяти: что нейросеть знает о клинике" % (len(gotovo) - len(bez)))
     net = [g for g in GRUPPY if g not in {x[0] for x in gotovo}]
@@ -214,8 +258,8 @@ def plan(voprosy, sistemy, gorod, ustroystvo, prob, data, imya):
                 pohozhie.append("«%s» и «%s»" % (a, b))
     if pohozhie:
         zam.append("вопросы об одном и том же: %s" % "; ".join(pohozhie[:5]))
-    stroki = [dict(zip(POLYA, (data, s, "окно", gorod, ustroystvo, g, v, n + 1, "", "", "", "", "")))
-              for s in sistemy for g, v in gotovo for n in range(prob)]
+    stroki = [{"дата": data, "система": s, "способ": "окно", "город": gorod, "устройство": ustroystvo, "группа": g,
+               "вопрос": v, "проба": n + 1} for s in sistemy for g, v in gotovo for n in range(prob)]
     return stroki, zam
 
 
@@ -234,7 +278,7 @@ def schet(proby, imya, nashi, sosedi, vyvod):
     for razrez in sorted({p.razrez for p in proby}):
         svoi = [p for p in proby if p.razrez == razrez]
         bez, po_imeni = [p for p in svoi if p.gruppa != IMYA], [p for p in svoi if p.gruppa == IMYA]
-        vyvod("\n%s" % " · ".join(x for x in razrez if x))
+        vyvod("\n%s" % _imya_razreza(razrez))
         vseh = {klyuch(p.vopros) for p in bez if p.otvet != "ошибка"}
         s_otvetom = {klyuch(p.vopros) for p in bez if p.otvet == "есть"}
         oshibok = sum(p.otvet == "ошибка" for p in svoi)
@@ -243,22 +287,27 @@ def schet(proby, imya, nashi, sosedi, vyvod):
         prob = Counter(klyuch(p.vopros) for p in bez if p.otvet == "есть")
         vyvod("  Вопросов без названия клиники: %d, ответ нейросети есть в %d%s." % (
             len(vseh), len(s_otvetom), ", сбоев %d" % oshibok if oshibok else ""))
-        for chto, tab in (("Сайт клиники в источниках", cit), ("Клиника названа в тексте", naz)):
+        svod += _glavnaya(bez, razrez, imya, vyvod)
+        for chto, tab in (("Сайт клиники в источниках", cit), ("Клиника названа в ответе", naz)):
             k, n = hot_raz(tab)
             vyvod("  %s хотя бы раз: %s; проб %d из %d." % (
                 chto, dolya(k, n), sum(a for a, _ in tab.values()), sum(b for _, b in tab.values())))
             ne_provereno = len(s_otvetom) - n
             if ne_provereno:
                 vyvod("    не проверено вопросов: %d (пустая клетка, а не «нет»)" % ne_provereno)
-            svod.append({"разрез": " · ".join(x for x in razrez if x), "что": chto, "группа": "без названия", "да": k,
+            svod.append({"разрез": _imya_razreza(razrez), "что": chto, "группа": "без названия", "да": k,
                          "вопросов": n})
-        if prob and min(prob.values()) < PROB:
-            vyvod("  Проб на вопрос от %d: ответы меняются каждые два дня, нужно хотя бы %d." % (min(prob.values()), PROB))
+        if prob and len(prob) < NUZHNO_VOPROSOV:
+            vyvod("  Вопросов с ответом %d: добавь разные вопросы до %d, это точнее повторов." % (len(prob), LUCHSHE_VOPROSOV))
+        if prob and min(prob.values()) < PROB_OB_ODNOM:
+            vyvod("  Проб на вопрос от %d: общая доля годится, об одном отдельном вопросе судить рано, нужно %d в разные дни." % (
+                min(prob.values()), PROB_OB_ODNOM))
+        _pro_otvety(svoi, bez, vyvod)
         for g in sorted({p.gruppa for p in bez}):
             k, n = hot_raz(po_voprosam([p for p in bez if p.gruppa == g], lambda p: procitirovana(p, nashi)))
             if n:
                 vyvod("    %s: сайт в источниках %d из %d" % (g, k, n))
-                svod.append({"разрез": " · ".join(x for x in razrez if x), "что": "Сайт клиники в источниках", "группа": g,
+                svod.append({"разрез": _imya_razreza(razrez), "что": "Сайт клиники в источниках", "группа": g,
                              "да": k, "вопросов": n})
         for s in sosedi:
             k, n = hot_raz(po_voprosam(bez, lambda p: procitirovana(p, [domen(s)])))
@@ -269,13 +318,103 @@ def schet(proby, imya, nashi, sosedi, vyvod):
             vyvod("  Вопросы с названием клиники, отдельно: узнали %s, сайт в источниках %s." % (dolya(k, n), dolya(k2, n2)))
     _kogo_berut(proby, nashi, vyvod)
     _frazy(proby, imya, vyvod)
+    _dlya_otcheta(proby, imya, nashi, vyvod)
     return svod
+
+
+def _imya_razreza(razrez):
+    return " · ".join(x for x in razrez if x)
+
+
+def _glavnaya(bez, razrez, imya, vyvod):
+    """Главная доля: наша клиника среди ответов, где вообще назвали хоть одну."""
+    zapisano = po_voprosam(bez, lambda p: None if p.kliniki is None else bool(p.kliniki))
+    if not zapisano:
+        vyvod("  Каких клиник назвали, не записано (столбец «клиники»): главную долю посчитать не из чего.")
+        return []
+    zovut, vsego = hot_raz(zapisano)
+    vyvod("  Клиники вообще названы: %s." % dolya(zovut, vsego))
+    sporno = sum(1 for p in bez if p.otvet == "есть" and p.kliniki == [] and nazvana(p, imya))
+    if sporno:
+        vyvod("    проверь строк %d: в столбце «клиники» стоит «нет», а название нашей в тексте есть" % sporno)
+    k, n = hot_raz(po_voprosam(bez, lambda p: sredi_nazvannyh(p, imya)))
+    if not n:
+        return []
+    vyvod("  Главная доля, наша среди них: %s." % dolya(k, n))
+    kogo, kak_pishut = defaultdict(set), {}
+    for p in bez:
+        for x in p.kliniki or [] if p.otvet == "есть" else []:
+            if imya is None or not imya.search(_gladko(x)):
+                kogo[_gladko(x).strip()].add(klyuch(p.vopros))
+                kak_pishut.setdefault(_gladko(x).strip(), x.strip("«»\"“” "))
+    if kogo:
+        pervye = sorted(kogo.items(), key=lambda x: (-len(x[1]), x[0]))[:10]
+        vyvod("    кого зовут вместо нас, в скольких вопросах: " + ", ".join(
+            "%s %d" % (kak_pishut[x], len(v)) for x, v in pervye))
+    return [{"разрез": _imya_razreza(razrez), "что": "Названа среди названных клиник", "группа": "без названия", "да": k,
+             "вопросов": n}]
+
+
+def _pro_otvety(svoi, bez, vyvod):
+    """Чем был сам ответ: модель, ходила ли в сеть, сколько внешних сайтов, как назвали нашу."""
+    modeli = sorted({p.model for p in svoi if p.model})
+    if len(modeli) > 1:
+        vyvod("  Разные модели в одном снимке: %s. Считать лучше по одной." % ", ".join(modeli))
+    bez_seti = sum(1 for p in bez if p.otvet == "есть" and p.iskala == "нет")
+    if bez_seti:
+        vyvod("  Ответов без поиска в сети: %d. Это память модели, страница сайта туда попасть не могла." % bez_seti)
+    skolko, prob = srednee(bez)
+    if prob:
+        vyvod("  Внешних сайтов в ответе в среднем: %s (проб %d)." % (_ch(skolko), prob))
+    kak = Counter(p.kak for p in svoi if p.kak)
+    if kak:
+        vyvod("  Как назвали нашу, по пробам: %s." % ", ".join("%s %d" % x for x in kak.most_common()))
+
+
+def _ch(x):
+    return ("%.1f" % x).replace(".", ",")
+
+
+def sostoyanie(naz, cit):
+    """(проб с «да», проверено) по имени и по источникам -> одно из четырёх слов таблицы отчёта."""
+    if naz is None or not naz[0] and cit is None:
+        return "не проверено"
+    if naz[0]:
+        return "названа"
+    return "только в источниках" if cit[0] else "нет"
+
+
+def _dlya_otcheta(proby, imya, nashi, vyvod):
+    """Готовые строки таблицы «Ответы нейросетей» для отчёта: чтобы цифры не переписывали руками."""
+    if imya is None or not nashi:
+        return
+    vyvod("\nВ отчёт, вопросы без названия клиники:")
+    vyvod("| Система | Ответов | Названа | Только в источниках | Нет | Кого берут вместо нас |")
+    vyvod("|---|---|---|---|---|---|")
+    ne_provereno = 0
+    for razrez in sorted({p.razrez for p in proby}):
+        bez = [p for p in proby if p.razrez == razrez and p.gruppa != IMYA and p.otvet == "есть"]
+        naz = po_voprosam(bez, lambda p: nazvana(p, imya))
+        cit = po_voprosam(bez, lambda p: procitirovana(p, nashi))
+        itog = Counter(sostoyanie(naz.get(k), cit.get(k)) for k in {klyuch(p.vopros) for p in bez})
+        kogo = defaultdict(set)
+        for p in bez:
+            for a in p.istochniki or []:
+                if not nash(a, nashi) and not svoya_ploshchadka(a):
+                    kogo[domen(a)].add(klyuch(p.vopros))
+        pervye = sorted(kogo.items(), key=lambda x: (-len(x[1]), x[0]))[:3]
+        vyvod("| %s | %d | %d | %d | %d | %s |" % (
+            _imya_razreza(razrez), sum(itog.values()), itog["названа"], itog["только в источниках"], itog["нет"],
+            ", ".join("%s %d" % (d, len(v)) for d, v in pervye) or "нет данных"))
+        ne_provereno += itog["не проверено"]
+    if ne_provereno:
+        vyvod("Не проверено до конца вопросов: %d (нет текста или источников), в три столбца они не вошли." % ne_provereno)
 
 
 def _kogo_berut(proby, nashi, vyvod):
     """Наши страницы и чужие сайты в источниках, по каждой системе отдельно."""
     for razrez in sorted({p.razrez for p in proby}):
-        chuzhie, nashi_str, tipy = defaultdict(set), defaultdict(set), Counter()
+        chuzhie, nashi_str, tipy, sebe = defaultdict(set), defaultdict(set), Counter(), set()
         for p in proby:
             if p.razrez != razrez or p.gruppa == IMYA or p.otvet != "есть":
                 continue
@@ -283,25 +422,29 @@ def _kogo_berut(proby, nashi, vyvod):
                 url = a if "//" in a else "https://" + a
                 if nash(a, nashi):
                     nashi_str[url.split("#")[0]].add(klyuch(p.vopros))
+                elif svoya_ploshchadka(a):
+                    sebe.add(klyuch(p.vopros))
                 else:
                     chuzhie[domen(a)].add(klyuch(p.vopros))
                     tipy[tip_stranicy(url)] += 1
-        if not nashi_str and not chuzhie:
+        if not nashi_str and not chuzhie and not sebe:
             continue
-        vyvod("\nОткуда берут ответ: %s (в скольких вопросах)" % " · ".join(x for x in razrez if x))
+        vyvod("\nОткуда берут ответ: %s (в скольких вопросах)" % _imya_razreza(razrez))
         for u, v in sorted(nashi_str.items(), key=lambda p: (-len(p[1]), p[0]))[:7]:
             vyvod("  наша %s: %d" % (u, len(v)))
         if chuzhie:
             pervye = sorted(chuzhie.items(), key=lambda p: (-len(p[1]), p[0]))[:10]
             vyvod("  чужие: " + ", ".join("%s %d" % (d, len(v)) for d, v in pervye))
             vyvod("  типы чужих страниц: " + ", ".join("%s %d" % t for t in tipy.most_common()))
+        if sebe:
+            vyvod("  на площадки самой системы, карты и поиск: %d" % len(sebe))
 
 
 def _frazy(proby, imya, vyvod):
     """Фразы с названием: тёзка, пустое упоминание, цена и телефон для сверки с фактами клиники."""
     nashlos = []
     for p in proby:
-        if p.otvet != "есть" or not nazvana(p, imya):
+        if p.otvet != "есть" or p.tekst is None or not nazvana(p, imya):
             continue
         for f in FRAZA.split(p.tekst):
             if imya.search(_gladko(f)):
@@ -378,7 +521,7 @@ def sravni(do, posle, imya, nashi, vyvod):
         a = [p for p in do if p.razrez == razrez and p.gruppa != IMYA]
         b = [p for p in posle if p.razrez == razrez and p.gruppa != IMYA]
         ra, rb, srezano, raznye, bylo, stalo = _uravnyat(a, b)
-        vyvod("\n%s: общих вопросов с ответом %d" % (" · ".join(x for x in razrez if x), len({klyuch(p.vopros) for p in ra})))
+        vyvod("\n%s: общих вопросов с ответом %d" % (_imya_razreza(razrez), len({klyuch(p.vopros) for p in ra})))
         novye = {klyuch(p.vopros) for p in b} ^ {klyuch(p.vopros) for p in a}
         if novye:
             vyvod("  Список вопросов менялся: различий %d, они не вошли." % len(novye))
@@ -389,8 +532,11 @@ def sravni(do, posle, imya, nashi, vyvod):
         if raznye:
             vyvod("  Источники записаны по-разному (столбец и ссылки из текста), не сравниваю: вопросов %d." % raznye)
         for chto, f in (("Сайт в источниках", lambda p: procitirovana(p, nashi)),
-                        ("Клиника названа", lambda p: nazvana(p, imya))):
+                        ("Клиника названа", lambda p: nazvana(p, imya)),
+                        ("Названа среди названных клиник", lambda p: sredi_nazvannyh(p, imya))):
             plus, minus, n = peremeny(ra, rb, f)
+            if not n and chto.startswith("Названа"):
+                continue
             if not n:
                 vyvod("  %s: не проверено" % chto)
                 continue
@@ -398,6 +544,7 @@ def sravni(do, posle, imya, nashi, vyvod):
             if 0 < max(plus, minus) < MALO_PEREMEN:
                 vyvod("    меньше %d перемен в одну сторону ничего не доказывают" % MALO_PEREMEN)
         _fon(ra, rb, nashi, vyvod)
+        _sistema(ra, rb, vyvod)
     vyvod("\nПеред выводом о правках: gsc.py events (обновления Google в этом окне) и такие же страницы, которые не трогали.")
     return bool(obshchie)
 
@@ -416,6 +563,24 @@ def _fon(ra, rb, nashi, vyvod):
             stroki.append("%s +%d −%d" % (d, plus, minus))
     if provereno:
         vyvod("  Соседи за то же время: %s." % (", ".join(stroki) or "без перемен"))
+
+
+def _sistema(ra, rb, vyvod):
+    """Перемена у самой системы: другая модель или другое число внешних сайтов во всех ответах."""
+    byla, stala = (sorted({p.model for p in t if p.model}) for t in (ra, rb))
+    if byla and stala and byla != stala:
+        vyvod("  Модель сменилась: было %s, стало %s. Перемена может быть от неё, а не от правок." % (
+            ", ".join(byla), ", ".join(stala)))
+    (a, na), (b, nb) = srednee(ra), srednee(rb)
+    if not na or not nb:
+        return
+    if b < a * (1 - VNESHNIH_SDVIG):
+        vyvod_ = "убавилось у всех: поменялась система, страницу из-за этого не чиним"
+    elif b > a * (1 + VNESHNIH_SDVIG):
+        vyvod_ = "прибавилось у всех: рост может быть от этого, а не от правок"
+    else:
+        vyvod_ = "почти столько же: если доля упала, разбираем страницу и соседей"
+    vyvod("  Внешних сайтов в ответе: было %s, стало %s, %s." % (_ch(a), _ch(b), vyvod_))
 
 
 def _dney(do, posle):

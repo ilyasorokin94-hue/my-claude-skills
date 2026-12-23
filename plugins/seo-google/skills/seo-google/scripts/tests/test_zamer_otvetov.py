@@ -14,8 +14,11 @@ IMYA = ["--nazvanie", "Белая Лилия,Belaya Liliya", "--domen", "lilia.e
 
 
 def stroka(vopros, otvet="есть", tekst="", ist="", proba=1, gruppa="цена", sistema="Google обзор", data="2026-12-01",
-           gorod="Казань", sposob="окно", fayl=""):
-    return dict(zip(zo.POLYA, (data, sistema, sposob, gorod, "компьютер", gruppa, vopros, proba, otvet, tekst, fayl, ist, "")))
+           gorod="Казань", sposob="окно", fayl="", **eshche):
+    r = {"дата": data, "система": sistema, "способ": sposob, "город": gorod, "устройство": "компьютер", "группа": gruppa,
+         "вопрос": vopros, "проба": proba, "ответ": otvet, "текст": tekst, "файл": fayl, "источники": ist, **eshche}
+    assert set(r) <= set(zo.POLYA), set(r) - set(zo.POLYA)
+    return r
 
 
 class Osnova(unittest.TestCase):
@@ -67,7 +70,7 @@ class Schet(Osnova):
     def test_pustaya_kletka_ne_ravna_net(self):
         _, t = self.schet([stroka("Сколько стоит имплант?", tekst="Цены разные."), stroka("Цена коронки", ist="нет")])
         self.assertIn("в источниках хотя бы раз: 0 из 1 вопросов", t)
-        self.assertIn("названа в тексте хотя бы раз: 0 из 1 вопросов", t)
+        self.assertIn("названа в ответе хотя бы раз: 0 из 1 вопросов", t)
         self.assertEqual(t.count("не проверено вопросов: 1"), 2)
 
     def test_malo_voprosov_bez_procentov(self):
@@ -89,7 +92,7 @@ class Schet(Osnova):
         self.assertIn("хотя бы раз: 1 из 1 вопросов; проб 1 из 3", t)
         self.assertNotIn("Проб на вопрос от", t)
         _, t = self.schet([stroka("Цена импланта", ist="нет")])
-        self.assertIn("Проб на вопрос от 1", t)
+        self.assertIn("Проб на вопрос от 1: общая доля годится, об одном отдельном вопросе судить рано", t)
 
     def test_razrezy_ne_smeshivayutsya(self):
         _, t = self.schet([stroka("Цена импланта", ist="lilia.example/"), stroka("Цена импланта", ist="нет", sposob="API"),
@@ -130,14 +133,14 @@ class Schet(Osnova):
     def test_tekst_iz_fayla(self):
         (self.papka / "o.txt").write_text("Советуют клинику Белая Лилия.", encoding="utf-8")
         _, t = self.schet([stroka("Цена импланта", otvet="", fayl="o.txt"), stroka("Цена коронки", otvet="", fayl="net.txt")])
-        self.assertIn("названа в тексте хотя бы раз: 1 из 1", t)
+        self.assertIn("названа в ответе хотя бы раз: 1 из 1", t)
         self.assertIn("файл с ответом не открылся: net.txt", t)
         self.assertIn("не заполнено строк: 1", t)
 
     def test_ssylki_v_tekste(self):
         tekst = "Цены от 20 000 руб. [lilia.example](https://www.lilia.example/ceny/)\nПодробнее https://dentx.example/a."
         _, t = self.schet([stroka("Цена импланта", tekst=tekst)], "--nazvanie", "lilia")
-        self.assertIn("названа в тексте хотя бы раз: 0 из 1", t)
+        self.assertIn("названа в ответе хотя бы раз: 0 из 1", t)
         self.assertIn("в источниках хотя бы раз: 1 из 1", t)
         self.assertIn("взяты ссылки из текста ответа: строк 1", t)
         self.assertEqual(zo.razdelit("Есть [Белая Лилия](https://lilia.example/) и другие"),
@@ -159,6 +162,86 @@ class Schet(Osnova):
         with open(put, encoding="utf-8-sig") as f:
             r = list(csv.DictReader(f, delimiter="\t"))
         self.assertEqual((r[0]["да"], r[0]["вопросов"]), ("1", "1"))
+
+
+    def test_malo_voprosov_sovet(self):
+        _, t = self.schet([stroka("Вопрос %d" % i, ist="нет") for i in range(19)])
+        self.assertIn("Вопросов с ответом 19: добавь разные вопросы до 30", t)
+        _, t = self.schet([stroka("Вопрос %d" % i, ist="нет") for i in range(20)])
+        self.assertNotIn("добавь разные вопросы", t)
+
+    def test_glavnaya_dolya_sredi_nazvannyh(self):
+        _, t = self.schet([stroka("Сколько стоит имплант", tekst="Обычно дорого.", ist="нет", **{"клиники": "нет"}),
+                           stroka("Где поставить имплант", tekst="Белая Лилия и Дентекс.", ist="нет", **{"клиники": "Белая Лилия, «Дентекс»"}),
+                           stroka("Лучшая стоматология", tekst="Дентекс.", ist="нет", **{"клиники": "Дентекс; Улыбка"}),
+                           stroka("Болит зуб ночью", tekst="Идите к врачу.", ist="нет")])
+        self.assertIn("Клиники вообще названы: 2 из 3 вопросов", t)
+        self.assertIn("Главная доля, наша среди них: 1 из 2 вопросов", t)
+        self.assertIn("вместо нас, в скольких вопросах: Дентекс 2, Улыбка 1", t)
+        self.assertIn("Клиника названа в ответе хотя бы раз: 1 из 4 вопросов", t)
+
+    def test_kliniki_bez_otveta_ne_schitayutsya(self):
+        _, t = self.schet([stroka("Где лечить", tekst="Дентекс.", ist="нет", **{"клиники": "Дентекс"}),
+                           stroka("Где удалить", otvet="нет", **{"клиники": "Дентекс"})])
+        self.assertIn("в скольких вопросах: Дентекс 1", t)
+
+    def test_ploshchadki_sistemy_otdelno(self):
+        _, t = self.schet([stroka("Где лечить", ist="https://www.google.com/maps/x dentx.example/")])
+        self.assertIn("чужие: dentx.example 1", t)
+        self.assertIn("на площадки самой системы, карты и поиск: 1", t)
+
+    def test_kliniki_ne_zapisany(self):
+        _, t = self.schet([stroka("Цена импланта", tekst="Белая Лилия.", ist="нет")])
+        self.assertIn("главную долю посчитать не из чего", t)
+        self.assertNotIn("Главная доля", t)
+
+    def test_kliniki_protivorechat_tekstu(self):
+        _, t = self.schet([stroka("Цена импланта", tekst="Советуют Белую Лилию. Белая Лилия рядом.", ist="нет", **{"клиники": "нет"})])
+        self.assertIn("проверь строк 1", t)
+
+    def test_nazvana_po_spisku_bez_teksta(self):
+        _, t = self.schet([stroka("Где лечить", ist="нет", **{"клиники": "Белая Лилия"}), stroka("Где удалить", ist="нет", **{"клиники": "нет"})])
+        self.assertIn("Клиника названа в ответе хотя бы раз: 1 из 2 вопросов", t)
+
+    def test_tri_sostoyaniya_v_otchet(self):
+        _, t = self.schet([stroka("Один", tekst="Белая Лилия.", ist="lilia.example/a dentx.example/"),
+                           stroka("Два", tekst="Цены разные.", ist="lilia.example/b https://www.google.com/maps/x"),
+                           stroka("Три", tekst="Цены разные.", ist="dentx.example/ prodoctorov.ru/x"),
+                           stroka("Четыре", tekst="Цены разные."), stroka("Пять", ist="lilia.example/c"),
+                           stroka("Шесть", otvet="нет"), stroka("Белая Лилия", gruppa="имя", tekst="Белая Лилия.", ist="нет")])
+        self.assertIn("| Google обзор · окно · Казань · компьютер | 5 | 1 | 1 | 1 | dentx.example 2, prodoctorov.ru 1 |", t)
+        self.assertIn("Не проверено до конца вопросов: 2", t)
+        for naz, cit, itog in (((1, 3), None, "названа"), ((0, 1), (1, 1), "только в источниках"), ((0, 1), (0, 1), "нет"),
+                               ((0, 1), None, "не проверено"), (None, (1, 1), "не проверено"), (None, None, "не проверено")):
+            self.assertEqual(zo.sostoyanie(naz, cit), itog)
+
+    def test_tablicy_v_otchet_net_bez_imeni_ili_sayta(self):
+        _, t = self.zapusk("schet", self.snimok([stroka("Цена", ist="lilia.example/")]), "--domen", "lilia.example")
+        self.assertNotIn("В отчёт", t)
+
+    def test_vneshnie_sayty(self):
+        for a, itog in (("https://www.google.com/maps", True), ("https://maps.app.goo.gl/x", True), ("yandex.ru/maps", True),
+                        ("https://ya.ru/", True), ("https://yandex-dent.example/", False), ("https://google.dentx.example/", True),
+                        ("https://prodoctorov.ru/", False), ("https://www.youtube.com/watch", False)):
+            self.assertEqual(zo.svoya_ploshchadka(a), itog, a)
+        _, t = self.schet([stroka("Один", ist="https://dentx.example/a https://dentx.example/b https://google.com/x prodoctorov.ru/"),
+                           stroka("Два", ist="нет"), stroka("Три", tekst="Цены разные.")])
+        self.assertIn("Внешних сайтов в ответе в среднем: 1,0 (проб 2)", t)
+
+    def test_model_poisk_i_kak_nazvana(self):
+        _, t = self.schet([stroka("Один", tekst="Белая Лилия.", ist="нет", **{"модель": "а", "искала": "нет", "как названа": "с оговоркой"}),
+                           stroka("Два", tekst="Белая Лилия.", ist="нет", **{"модель": "б", "искала": "да", "как названа": "посоветовали"})])
+        self.assertIn("Разные модели в одном снимке: а, б", t)
+        self.assertIn("Ответов без поиска в сети: 1", t)
+        self.assertIn("Как назвали нашу, по пробам: с оговоркой 1, посоветовали 1", t)
+
+    def test_staraya_tablica_chitaetsya(self):
+        put = self.papka / "staraya.tsv"
+        put.write_text("дата\tсистема\tвопрос\tответ\tтекст\tисточники\n"
+                       "2026-12-01\tАлиса\tЦена импланта\tесть\tБелая Лилия.\tнет\n", encoding="utf-8")
+        kod, t = self.zapusk("schet", put, *IMYA)
+        self.assertEqual(kod, 0)
+        self.assertIn("Клиника названа в ответе хотя бы раз: 1 из 1", t)
 
 
 class Sravnenie(Osnova):
@@ -203,6 +286,30 @@ class Sravnenie(Osnova):
         self.assertNotIn("Соседи", t)
         self.assertIn("Клиника названа: появились в 0 вопросах, пропали в 0 из 1", t)
 
+    def test_vneshnih_saytov_stalo_menshe(self):
+        def ryad(n, data, **kw):
+            return [stroka("Вопрос %d" % i, ist=" ".join("s%d.example/" % j for j in range(n)), data=data, **kw) for i in range(8)]
+        _, t = self.para(ryad(9, "2026-11-01"), ryad(4, "2026-12-15"))
+        self.assertIn("было 9,0, стало 4,0, убавилось у всех: поменялась система", t)
+        _, t = self.para(ryad(4, "2026-11-01"), ryad(4, "2026-12-15"))
+        self.assertIn("почти столько же", t)
+        _, t = self.para(ryad(4, "2026-11-01"), ryad(6, "2026-12-15"))
+        self.assertIn("прибавилось у всех", t)
+
+    def test_model_smenilas(self):
+        _, t = self.para(self.ryad(3, 0, "2026-11-01", **{"модель": "а"}), self.ryad(3, 0, "2026-12-15", **{"модель": "б"}))
+        self.assertIn("Модель сменилась: было а, стало б", t)
+        _, t = self.para(self.ryad(3, 0, "2026-11-01"), self.ryad(3, 0, "2026-12-15", **{"модель": "б"}))
+        self.assertNotIn("Модель сменилась", t)
+
+    def test_glavnaya_dolya_sravnivaetsya(self):
+        do = [stroka("Вопрос %d" % i, tekst="Дентекс.", ist="нет", data="2026-11-01", **{"клиники": "Дентекс"}) for i in range(8)]
+        posle = [stroka("Вопрос %d" % i, tekst="Белая Лилия.", ist="нет", data="2026-12-15", **{"клиники": "Белая Лилия"}) for i in range(8)]
+        _, t = self.para(do, posle)
+        self.assertIn("Названа среди названных клиник: появились в 8 вопросах, пропали в 0 из 8", t)
+        _, t = self.para(self.ryad(3, 0, "2026-11-01"), self.ryad(3, 0, "2026-12-15"))
+        self.assertNotIn("Названа среди названных", t)
+
     def test_novye_voprosy_ne_vhodyat(self):
         _, t = self.para(self.ryad(3, 0, "2026-11-01"), self.ryad(4, 4, "2026-12-15"))
         self.assertIn("Список вопросов менялся: различий 1", t)
@@ -228,7 +335,7 @@ class Plan(Osnova):
         kod, t = self.plan(self.voprosy(("Сколько стоит имплант?", "цена"), ("Стоимость импланта", "цена"),
                                         ("сколько стоит имплант", "цена"), ("Белая Лилия цены", "цена"), ("Болит зуб", "разное")))
         self.assertEqual(kod, 0)
-        self.assertIn("проб 24", t)
+        self.assertIn("проб 8", t)
         for f in ("повтор вопроса", "группа изменена на «имя»", "неизвестная группа «разное»", "нужно 20", "нет групп: услуга",
                   "об одном и том же: «Сколько стоит имплант?» и «Стоимость импланта»"):
             self.assertIn(f, t)
@@ -238,9 +345,15 @@ class Plan(Osnova):
     def test_potolok(self):
         v = self.voprosy(("Сколько стоит имплант?", "цена"))
         self.assertEqual(self.plan(v, "--cena", 10)[0], 3)
-        self.assertEqual(self.plan(v, "--cena", 10, "--potolok", 59)[0], 3)
+        self.assertEqual(self.plan(v, "--cena", 10, "--potolok", 19)[0], 3)
         self.assertFalse((self.papka / "s.tsv").exists())
-        self.assertEqual(self.plan(v, "--cena", 10, "--potolok", 60)[0], 0)
+        self.assertEqual(self.plan(v, "--cena", 10, "--potolok", 20)[0], 0)
+
+    def test_povtory_huzhe_novyh_voprosov(self):
+        kod, t = self.plan(self.voprosy(("Сколько стоит имплант?", "цена")), "--proby", 3)
+        self.assertEqual(kod, 0)
+        self.assertIn("проб 6", t)
+        self.assertIn("новые вопросы уточняют долю лучше повторов", t)
 
 
 if __name__ == "__main__":
