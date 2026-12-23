@@ -259,3 +259,23 @@
 | Q263PTEZCQg | How To Do Internal Linking For SEO & Google/AI Rankings | Alex COLLINSEO | ≈ апр 2026 | 15 |
 | yUQdhzxckts | The Image SEO Advantage Almost Nobody Uses | Lorraine Pawell - SEO AEO & Content Strategy | ≈ сен 2026 | 12 |
 | V-qCYZGoNwk | Google Simplifies Canonical SEO Rules - What Website Owners Need to Know | Business & Technology | ≈ сен 2026 | 9 |
+
+## 19. Замеры: Search Console, опыты, трафик из ИИ
+
+| ID | Название | Кто говорит | Дата | Минут |
+|---|---|---|---|---|
+| LvD63aFu9FQ | How to measure the CTR impact of Google's AI Overviews using third-party AIO data and the GSC API | Glenn Gabe | ≈ дек 2025 | 13 |
+| l0dn6842GAU | Winning the SEO game with split testing 💥 - Elise Morel - brightonSEO October 2024 | brightonSEO | ≈ дек 2025 | 20 |
+| CUceqWoibYo | You Didn't Know THIS About Google Search Console | Caleb Ulku | ≈ фев 2026 | 15 |
+| q8aWv-qXh90 | Finding Striking Distance Keywords / Whiteboard Friday / Jo Cameron / 4K | Moz | ≈ дек 2025 | 6 |
+| X5LFmWmKy-w | Google Search Console 2026 - как анализировать сайт в Гугл Серч Консоль для SEO продвижения в Гугле | Дмитрий Варской - продвижение сайтов | ≈ дек 2025 | 19 |
+| 93uhFZ_9IzY | Google Search Console Tutorial (2026): The Complete Guide | Surfer Academy | ≈ авг 2026 | 30 |
+| VbS7bYBzcHc | Google Search Console показал трафик из AI. Но позиция №1 - ловушка | SEOquick | ≈ дек 2026 | 5 |
+| FI8rAahbqnQ | NEW: Google Search Console Has AI Mode Click Data & 3 Surprise Features. | Amit Tiwari | ≈ дек 2026 | 9 |
+| kvrHnHSYlQ4 | Лайфхак для Google Search Console: как найти вопросы, которые задают люди | Lloyd AEO Tips | ≈ ноя 2026 | 8 |
+| OSoKD3kaZso | New GA4 Generative AI Report – Measure AI Overviews & AI Mode | Loves Data | ≈ дек 2026 | 9 |
+| GXGqhoE93jY | SEO Split Testing: What 9,249 SEO Case Studies Say Really Works | WKND | ≈ ноя 2026 | 15 |
+| syE6fe4lIr4 | SEO Testing Secrets from SearchPilot’s Will Critchlow 🚀 / Enterprise A/B Testing That Actually Works | The Page 2 Podcast: An SEO Podcast and SearchPilot | ≈ мар 2026 | 63 |
+| IIvIRgpCOqc | Analyzing drops in Google Search traffic - Google Search Console Training | Google Search Central | ≈ дек 2023 | 6 |
+| RSstLmprj_s | Google Search Console for AI Visibility: What Actually Matters with Matt from SEO Gets | Patrick Rice | ≈ дек 2026 | 22 |
+| RB0XFVlaaek | Joy Hawkins: Google Search Console Is Showing Fake Clicks (And Rank Trackers Are Wrong) | Edward Sturm and Sterling Sky Inc | ≈ ноя 2026 | 36 |
