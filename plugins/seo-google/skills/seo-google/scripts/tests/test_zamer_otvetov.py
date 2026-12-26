@@ -107,6 +107,10 @@ class Schet(Osnova):
                         ("https://lilia.example.ru/", False), ("https://other.example/?u=lilia.example", False)):
             self.assertEqual(zo.nash(a, nashi), itog, a)
 
+    def test_varianty_imeni_cherez_chertu(self):
+        ishodnik = Path(zo.__file__).read_text(encoding="utf-8")
+        self.assertEqual(2, ishodnik.count('re.split(r"[,|]", args.nazvanie'))
+
     def test_imya_tselym_slovom(self):
         imya = zo.shablon_imeni(["Белая Лилия", "ДентЛайф"])
         est = lambda t: bool(imya.search(zo._gladko(t)))  # noqa: E731

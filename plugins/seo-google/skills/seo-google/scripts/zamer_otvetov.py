@@ -602,7 +602,7 @@ def _dney(do, posle):
 # ---------- запуск ----------
 
 def _imena(args):
-    imya = shablon_imeni((args.nazvanie or "").split(","))
+    imya = shablon_imeni(re.split(r"[,|]", args.nazvanie or ""))
     return imya, [domen(d.strip()) for d in (args.domen or "").split(",") if d.strip()]
 
 
@@ -623,13 +623,13 @@ def main(argv=None, vyvod=print, segodnya=None):
     for imya_kom, skolko in (("schet", 1), ("sravni", 2)):
         a = kom.add_parser(imya_kom)
         a.add_argument("snimki", nargs=skolko)
-        a.add_argument("--nazvanie", default="", help="название и его варианты через запятую")
+        a.add_argument("--nazvanie", default="", help="название и его варианты через запятую или |")
         a.add_argument("--domen", default="", help="сайт клиники, несколько через запятую")
         if skolko == 1:
             a.add_argument("--sosed", action="append", default=[], help="сайт соседа для сравнения, можно несколько раз")
             a.add_argument("--vyhod", help="куда положить сводную таблицу")
     args = ap.parse_args(argv)
-    imya, nashi = (shablon_imeni(args.nazvanie.split(",")), []) if args.komanda == "plan" else _imena(args)
+    imya, nashi = (shablon_imeni(re.split(r"[,|]", args.nazvanie)), []) if args.komanda == "plan" else _imena(args)
     try:
         if args.komanda == "plan":
             _, voprosy = _tablica(args.voprosy)
