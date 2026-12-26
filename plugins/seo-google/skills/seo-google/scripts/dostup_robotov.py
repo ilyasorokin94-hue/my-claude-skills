@@ -421,6 +421,15 @@ def proverit_tekst(url, o, s, itog, est):
                     "сверить с экраном: если там текста больше, его подставляет скрипт")
     if not s["h1"]:
         itog.pomeha(ZHELTOE, "%s: нет H1" % put(url), "поставить один H1 с названием услуги")
+    itog.stroka(url, "метатег viewport", DA if s["viewport"] else NET)
+    if not s["viewport"]:
+        itog.pomeha(ZHELTOE, "%s: нет метатега viewport" % put(url),
+                    "добавить: без него телефон показывает страницу мелко, как на компьютере")
+    for chem, tekst, prosba in s["skrytoe"]:
+        itog.stroka(url, "просьба к нейросети в коде" if prosba else "спрятанный текст", NET, "%s: %s" % (chem, tekst[:200]))
+        itog.pomeha(KRASNOE if prosba else ZHELTOE, "%s: %s (%s): «%s»" % (
+            put(url), "просьба к нейросети" if prosba else "спрятанный текст", chem, tekst[:90]),
+            "убрать: Google считает это спамом" if prosba else "показать людям или убрать")
     vidimoe = normalizovat_tekst(s["ves_tekst"])
     for frag in est:
         nashli = normalizovat_tekst(frag) in vidimoe
@@ -490,7 +499,7 @@ def tablica_robotov(itog, url):
     return stroki
 
 
-def napechatat(koren, segodnya, robots, karta, stranicy, itog, vyhod, s_imenami, vyvod=print):
+def napechatat(koren, segodnya, robots, karta, stranicy, itog, vyhod, s_imenami, vyvod=print, vse=False):
     sost = {"ok": "прочитан", "net": "нет файла, ограничений нет", "oshibka": "отдаёт ошибку",
             "neizvestno": "не открылся"}[robots["status"]]
     vyvod("Доступ роботов: %s, %s" % (koren, segodnya.strftime("%d.%m.%Y")))
@@ -501,6 +510,9 @@ def napechatat(koren, segodnya, robots, karta, stranicy, itog, vyhod, s_imenami,
             " / под именем робота" if s_imenami else "", put(stranicy[0]["url"])))
         for x in tablica_robotov(itog, stranicy[0]["url"]):
             vyvod(x)
+        if s_imenami and not vse and len(stranicy) > 1:
+            vyvod("  На остальных страницах (%d) под своим именем зашли только Googlebot и OAI-SearchBot. Все роботы на всех: ключ --vse." %
+                  (len(stranicy) - 1))
         vyvod("Без скриптов: " + "; ".join("%s %d слов, цен %d" % (put(x["url"]), x["slov"], x["cen"]) for x in stranicy[:4])
               + ("; ещё %d в таблице" % (len(stranicy) - 4) if len(stranicy) > 4 else ""))
     mesta = {KRASNOE: 8, ZHELTOE: 7, SVEDENIE: 3}
@@ -538,6 +550,7 @@ def main(argv=None, otkryt=zg.otkryt, segodnya=None, vyvod=print):
     p.add_argument("--spisok", help="файл с адресами, по одному в строке")
     p.add_argument("--est", action="append", default=[], metavar="ТЕКСТ",
                    help="что обязано быть в исходном коде: цена, врач, адрес (можно несколько раз)")
+    p.add_argument("--vse", action="store_true", help="каждую страницу открыть под именем каждого робота (дольше)")
     p.add_argument("--bez-imen", action="store_true", help="не представляться роботами (чужой сайт)")
     p.add_argument("--pauza", type=float, default=0.5, help="пауза между запросами под именами роботов, секунд")
     p.add_argument("--vyhod", help="куда сложить таблицу TSV")
@@ -566,7 +579,7 @@ def main(argv=None, otkryt=zg.otkryt, segodnya=None, vyvod=print):
     for i, url in enumerate(adresa):
         if a.bez_imen:
             roboty = ()
-        elif i == 0:
+        elif i == 0 or a.vse:
             roboty = rb.ROBOTY
         else:
             roboty = (rb.PO_IMENI["Googlebot"], rb.PO_IMENI["OAI-SearchBot"])
@@ -577,7 +590,7 @@ def main(argv=None, otkryt=zg.otkryt, segodnya=None, vyvod=print):
     proverit_kartu(koren, karta, [x["url"] for x in stranicy], segodnya, itog)
     if a.vyhod:
         zapisat(a.vyhod, itog)
-    napechatat(koren, segodnya, robots, karta, stranicy, itog, a.vyhod, not a.bez_imen, vyvod)
+    napechatat(koren, segodnya, robots, karta, stranicy, itog, a.vyhod, not a.bez_imen, vyvod, a.vse)
     return 3 if any(x[0] == KRASNOE for x in itog.pomehi) else 0
 
 

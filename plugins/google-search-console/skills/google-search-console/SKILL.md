@@ -56,7 +56,8 @@ description: |
 | `sites` | ресурсы и права | `--refresh` |
 | `perf` | клики, показы, CTR, позиция | `--dims query,page,date,device,country`, `--days 28`, `--start/--end`, `--compare`, `--brand REGEX`, `--country rus`, `--device mobile`, `--page-contains`, `--query-contains`, `--google-brand`, `--hidden` (с `--dims page`) |
 | `ai` | показы и клики внутри ответов нейросетей: доля, страницы, вывод по каждой | `--by page\|section\|date\|country\|device`, `--compare`; данные с 18.05.2026 |
-| `why` | почему изменились клики: четыре строки, которые складываются точно, и проверка на шум | `--days 28`, `--country rus`, `--page-contains` |
+| `why` | почему изменились клики: четыре строки, которые складываются точно, проверка на шум и страницы, выпавшие из показов | `--days 28`, `--country rus`, `--page-contains` |
+| `okna` | переходы по отрезкам дат рядом, по типам страниц и без имени клиники | `--okno С:ПО` (повторить), `--tipy ФАЙЛ` (строки «адрес, табуляция, тип»), `--brand REGEX` |
 | `trend` | кривая по неделям: ступень, пологий ход или провал, рядом ли обновление Google | `--weeks 16`, `--metric clicks\|impressions` |
 | `events` | обновления Google и ошибки счёта, чистые дни для сравнения; ключ не нужен | `--days 180` |
 | `quickwins` | запросы/страницы на позициях 4–20 | `--by query\|page\|query-page`, `--min-impr 10`, `--brand REGEX` (исключить), период 90 дней |
@@ -72,6 +73,8 @@ python3 scripts/gsc.py perf --site example.ru --brand 'ромашк|romashka' --
 python3 scripts/gsc.py perf --site example.ru --dims page --days 90
 python3 scripts/gsc.py perf --site example.ru --dims date --days 90
 python3 scripts/gsc.py why --site example.ru --country rus
+python3 scripts/gsc.py okna --site example.ru --tipy tipy.tsv --brand 'ромашк|romashka'
+python3 scripts/gsc.py okna --site example.ru --okno 2026-06-03:2026-06-23 --okno 2026-07-03:2026-07-23 --tipy tipy.tsv
 python3 scripts/gsc.py ai --site example.ru --by section --compare
 python3 scripts/gsc.py trend --site example.ru --weeks 16
 python3 scripts/gsc.py quickwins --site example.ru --brand 'ромашк|romashka'
@@ -94,7 +97,12 @@ python3 scripts/gsc.py psi https://example.ru/ https://example.ru/zapis/ --strat
   Показ записан, только если ответ сослался на сайт. Пустой отчёт это не ошибка.
 - **why.** Сначала смотри строку про случайный разброс: внутри него причин не
   ищем. Дальше самая большая из четырёх строк и «Проверить». Причину
-  подтверждает только сверка с выдачей и с журналом правок.
+  подтверждает только сверка с выдачей и с журналом правок. Раздел «выпали из
+  показов» важен и при спокойном итоге: страница раньше показывалась, а теперь
+  нет, это поломка, а не шум.
+- **okna.** «Без имени» считается как все переходы минус видимые запросы с именем:
+  скрытые запросы остаются внутри. Строка «Данные начинаются с …» значит, что
+  раньше этого дня сайта в Search Console не было: пустой отрезок не ноль.
 - **trend.** Ступень рядом с обновлением Google это совпадение по времени, а не
   доказательство. Ступень без обновления почти всегда своя правка: robots.txt,
   noindex, canonical, адреса, шаблон.

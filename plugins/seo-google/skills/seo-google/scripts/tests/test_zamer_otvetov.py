@@ -125,6 +125,13 @@ class Schet(Osnova):
         self.assertRegex(t, r"сверь: 25 ?000.*843")
         self.assertIn("[ничего не знает]", t)
 
+    def test_vopros_s_imenem_pechataetsya_ves(self):
+        # Ошибка может стоять в фразе без имени клиники: «Приём до 20:00».
+        _, t = self.schet([stroka("Белая Лилия цены", gruppa="имя", ist="нет",
+                                  tekst="Белая Лилия, руководитель Образец Т. Т., работает с 2008 года. Приём до 20:00. Это удобно.")])
+        self.assertIn("Приём до 20:00", t)
+        self.assertIn("Образец Т. Т., работает с 2008 года", t)
+
     def test_kogo_berut_i_sosed(self):
         _, t = self.schet([stroka("Цена импланта", ist="https://dentx.example/uslugi/ https://prodoctorov.ru/kazan/"),
                            stroka("Цена коронки", ist="https://dentx.example/ceny/ https://lilia.example/koronki/")],

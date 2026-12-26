@@ -1,5 +1,6 @@
 """Команды ai, why, trend, events и добавки perf на поддельном Google. Без сети."""
 import io
+import re
 import os
 import sys
 import tempfile
@@ -53,6 +54,7 @@ class Google:
             if "query" in ispolzuet and r["query"] is None:
                 continue
             if any((r[POLYA[f["dimension"]]].lower() != f["expression"].lower()) if f["operator"] == "equals"
+                   else not re.search(f["expression"], r[POLYA[f["dimension"]]], re.I) if f["operator"] == "includingRegex"
                    else f["expression"] not in r[POLYA[f["dimension"]]] for f in filtry):
                 continue
             c = svod.setdefault(tuple(r[POLYA[d]] for d in dims), [0, 0, 0.0])
@@ -167,10 +169,53 @@ class WhyTests(unittest.TestCase):
         self.assertIn("с фильтром по запросу", ekran)
         self.assertFalse([z for z in g.zaprosy if z.get("scope")])
 
+    def test_vypavshaya_stranica_ne_pryachetsya_v_summe(self):
+        """Страница пропала ещё в прошлом отрезке: сумма ровная, а вывод «причину не ищем» неверен."""
+        g = Google().pokazy("2026-07-20", "2026-10-12", "/a/", kliki=12, pokazy=500)
+        g.pokazy("2026-07-20", "2026-09-10", "/viniry/", kliki=1, pokazy=10)
+        _, ekran, _ = zapusk(g, "why", "--site", "example.ru", *self.srok)
+        self.assertIn("ВЫПАЛИ ИЗ ПОКАЗОВ", ekran)
+        self.assertRegex(ekran, r"/viniry/: раньше показов 530, переходов 53, последний показ 10\.09\.2026")
+        self.assertNotIn("Причину не ищем", ekran)
+
     def test_ne_kratno_nedele(self):
         g = Google().pokazy("2026-09-01", "2026-10-12", "/a/", kliki=5, pokazy=100)
         _, ekran, _ = zapusk(g, "why", "--site", "example.ru", "--start", "2026-10-01", "--end", "2026-10-10")
         self.assertIn("не кратен неделе", ekran)
+
+
+class OknaTests(unittest.TestCase):
+    """Отрезки рядом, страницы по типам, запросы с именем вычтены."""
+
+    def test_glavnaya_cifra(self):
+        g = Google().pokazy("2026-08-01", "2026-08-10", "/uslugi/a/", kliki=5, pokazy=100, query="имплант цена")
+        g.pokazy("2026-08-01", "2026-08-10", "/uslugi/a/", kliki=2, pokazy=10, query="ромашка имплант")
+        g.pokazy("2026-08-01", "2026-08-10", "/uslugi/a/", kliki=1, pokazy=10, query=None)
+        g.pokazy("2026-09-01", "2026-09-10", "/uslugi/a/", kliki=1, pokazy=100, query="имплант цена")
+        g.pokazy("2026-09-01", "2026-09-10", "/ceny/", kliki=1, pokazy=100, query="имплант цена")
+        g.pokazy("2026-09-01", "2026-09-10", "/blog/a/", kliki=3, pokazy=100, query="болит зуб")
+        put = os.path.join(tempfile.mkdtemp(), "tipy.tsv")
+        with open(put, "w", encoding="utf-8") as fh:
+            fh.write("/uslugi/*\tуслуги и цены\n/ceny/\tуслуги и цены\n")
+        kod, ekran, _ = zapusk(g, "okna", "--site", "example.ru", "--tipy", put, "--brand", "ромашк",
+                               "--okno", "2026-08-01:2026-08-10", "--okno", "2026-09-01:2026-09-10")
+        self.assertEqual(kod, 0)
+        self.assertRegex(ekran, r"услуги и цены\s+60\s+1100\s+20\s+2000")
+        self.assertRegex(ekran, r"остальное\s+0\s+0\s+30\s+1000")
+        self.assertIn("услуги и цены: 60 → 20, больше обычного разброса", ekran)
+        self.assertIn("Переходов по имени (видимые запросы): 20 → 0", ekran)
+
+    def test_raznaya_dlina_i_oshibki(self):
+        g = Google().pokazy("2026-08-01", "2026-09-10", "/a/", kliki=5, pokazy=100)
+        _, ekran, _ = zapusk(g, "okna", "--site", "example.ru", "--okno", "2026-08-01:2026-08-10", "--okno", "2026-09-01:2026-09-05")
+        self.assertIn("сравнивать нельзя", ekran)
+        kod, _, oshibka = zapusk(g, "okna", "--site", "example.ru", "--okno", "август")
+        self.assertEqual(kod, 2)
+
+    def test_tochnyy_adres_glavnee_zvezdochki(self):
+        tipy = [("/uslugi/*", "услуги"), ("/uslugi/", "список"), ("/uslugi/deti/*", "дети")]
+        self.assertEqual([gsc.tip_adresa(SAYT + x, tipy) for x in ("/uslugi/", "/uslugi/a/", "/uslugi/deti/b/", "/")],
+                         ["список", "услуги", "дети", "остальное"])
 
 
 class TrendTests(unittest.TestCase):

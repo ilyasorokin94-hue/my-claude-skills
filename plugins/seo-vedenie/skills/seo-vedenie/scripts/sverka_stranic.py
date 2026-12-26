@@ -69,6 +69,10 @@ class Stranica(HTMLParser):
     """Достаёт из HTML то, что видит робот без выполнения скриптов."""
 
     PROPUSK = {"script", "style", "noscript", "template", "svg"}
+    BEZ_PARY = {"area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "source", "track", "wbr"}
+    # Меню, шапка и подвал: ссылка оттуда стоит на каждой странице и ничего не говорит об этой.
+    OBOLOCHKA = {"nav", "header", "footer", "aside"}
+    KLASS_OBOLOCHKI = re.compile(r"(?:^|[\s_-])(?:menu|nav|navbar|header|footer|sidebar|breadcrumbs?)(?:$|[\s_-])", re.I)
 
     def __init__(self):
         super().__init__(convert_charrefs=True)
@@ -79,6 +83,8 @@ class Stranica(HTMLParser):
         self.h1 = []
         self.slov = 0
         self.ssylki = []
+        self.ssylki_teksta = []
+        self._stek = []
         self.formy = 0
         self.tekst = []
         self._v_title = False
@@ -88,6 +94,9 @@ class Stranica(HTMLParser):
 
     def handle_starttag(self, tag, attrs):
         a = {k.lower(): (v or "") for k, v in attrs}
+        if tag not in self.BEZ_PARY:
+            self._stek.append((tag, tag in self.OBOLOCHKA or tag in ("div", "section", "ul") and bool(
+                self.KLASS_OBOLOCHKI.search(a.get("class", "") + " " + a.get("id", "")))))
         if tag in self.PROPUSK:
             self._propusk += 1
         elif tag == "title" and not self.title:
@@ -99,6 +108,8 @@ class Stranica(HTMLParser):
             self._v_body = True
         elif tag == "a" and a.get("href"):
             self.ssylki.append(a["href"].strip())
+            if not any(x[1] for x in self._stek):
+                self.ssylki_teksta.append(a["href"].strip())
         elif tag == "form":
             self.formy += 1
         elif tag == "meta":
@@ -114,6 +125,10 @@ class Stranica(HTMLParser):
                 self.canonical = a.get("href", "").strip()
 
     def handle_endtag(self, tag):
+        for i in range(len(self._stek) - 1, -1, -1):
+            if self._stek[i][0] == tag:
+                del self._stek[i:]
+                break
         if tag in self.PROPUSK and self._propusk:
             self._propusk -= 1
         elif tag == "title":
@@ -162,6 +177,8 @@ def razobrat_html(html):
         "formy": p.formy,
         "_tekst": tekst,      # для признаков приёмки (monitor_vnedreniya.py), в таблицу не идёт
         "_ssylki": p.ssylki,  # сырые href, в таблицу не идёт
+        "_ssylki_teksta": p.ssylki_teksta,
+        "_telefony": [x[4:] for x in p.ssylki if x.lower().startswith("tel:")],
     }
 
 
@@ -328,6 +345,7 @@ def proverit(url, timeout=20, max_redirektov=5, robots_kesh=None):
     if kod == 200 and ("html" in tip or not tip):
         stroka.update(razobrat_html(raskodirovat(telo, zagolovki)))
         stroka["_ssylki"] = vnutrennie_ssylki(stroka.get("_ssylki"), tekushchiy)
+        stroka["_ssylki_teksta"] = vnutrennie_ssylki(stroka.get("_ssylki_teksta"), tekushchiy)
         stroka["ssylok"] = len(stroka["_ssylki"])
     if x_robots:
         stroka["robots"] = (stroka["robots"] + "; " if stroka["robots"] else "") + "x-robots-tag: " + x_robots

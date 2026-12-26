@@ -254,6 +254,16 @@ class Hod(Put):
                 r.update({"status": "ждём Яндекс"})
         self.assertIn("можно смотреть с 2026-02-28", ps.tekst_gde(self.gde(ryady)))
 
+    def test_reshenie_rukovoditelya_pervym(self):
+        ryady = self.ryady()
+        self.zakryt(ryady, "1.1")
+        for r in ryady:
+            if r["shag"] == "1.2":
+                r.update({"status": "ждём руководителя", "sleduyushchee": "разрешить правку robots.txt", "srok": "2026-03-10"})
+        t = ps.tekst_gde(self.gde(ryady))
+        self.assertLess(t.index("Сначала решение руководителя:"), t.index("Следующий шаг:"))
+        self.assertEqual(t.count("разрешить правку robots.txt"), 1 + t.split("Сначала")[0].count("разрешить правку robots.txt"))
+
     def test_vtoroe_napravlenie_ne_zhdyot_suda_pervogo(self):
         ryady = self.ryady()
         for k in [r["shag"] for r in ryady if r["napravlenie"]]:

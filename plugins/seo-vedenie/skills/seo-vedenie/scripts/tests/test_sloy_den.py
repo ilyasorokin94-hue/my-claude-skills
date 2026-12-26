@@ -108,6 +108,12 @@ class Priznaki(unittest.TestCase):
         sp, _ = pr.razobrat("title «брекеты в  городе: цена»; текст «Что входит»; нет «Акция»; ссылка /ceny/; код 200")
         itogi = pr.proverit(sp, self.STRANICA)
         self.assertTrue(all(x["ok"] is True for x in itogi), itogi)
+        sp, osh = pr.razobrat("ссылка в тексте /ceny/; телефон ссылкой 8 (495) 000-00-01; показ в поиске разрешён")
+        self.assertEqual(osh, [])
+        s = {"kod": 200, "itog_kod": 200, "robots": "", "_ssylki": ["/ceny/"], "_ssylki_teksta": [], "_telefony": ["+74950000001"]}
+        self.assertEqual([x["ok"] for x in pr.proverit(sp, s)], [False, True, True])      # ссылка только в меню
+        s.update({"_ssylki_teksta": ["/ceny/"], "robots": "noindex, follow", "_telefony": []})
+        self.assertEqual([x["ok"] for x in pr.proverit(sp, s)], [True, False, False])
         sp, _ = pr.razobrat("текст «Рассрочка»")
         self.assertIs(pr.proverit(sp, self.STRANICA)[0]["ok"], False)
 

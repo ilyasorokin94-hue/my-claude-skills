@@ -64,7 +64,8 @@ MALO_PEREMEN = 6            # меньше перемен в одну сторо
 RANO_DNEY, PRAVKI_DNEY = 7, 28
 TELEFON = re.compile(r"(?:\+7|\b8)[\s(-]*\d{3}[\s)-]*\d{3}[\s-]?\d{2}[\s-]?\d{2}")
 # Конец фразы, но не сокращение: «20–40 тыс. руб.»
-FRAZA = re.compile(r"(?<=[.!?…])(?<!тыс\.)(?<!млн\.)(?<!руб\.)(?<!\bг\.)(?<!\bул\.)(?<!\bд\.)\s+|\n+")
+FRAZ = 25  # столько фраз о клинике печатаем: сначала те, где есть что сверить
+FRAZA = re.compile(r"(?<=[.!?…])(?<!тыс\.)(?<!млн\.)(?<!руб\.)(?<!\bг\.)(?<!\bул\.)(?<!\bд\.)(?<!\s[А-ЯЁA-Z]\.)\s+|\n+")
 SSYLKA = re.compile(r"\[([^\]]*)\]\((https?://[^\s)]+)\)|(https?://[^\s<>()\"'»]+)")
 IMYA_SAYTA = re.compile(r"(?:www\.)?[\w-]+(?:\.[\w-]+)+/?$")
 NE_ZNAET = re.compile(r"не (?:удалось )?на(?:ш[её]л|шла|йти|йден)|нет (?:данных|информации|сведений)|не могу подтвердить", re.I)
@@ -449,18 +450,20 @@ def _frazy(proby, imya, vyvod):
     for p in proby:
         if p.otvet != "есть" or p.tekst is None or not nazvana(p, imya):
             continue
+        # Спросили о самой клинике: весь ответ о ней, и цена с часами работы стоят в соседних фразах.
+        o_nas = bool(imya.search(_gladko(p.vopros)))
         for f in FRAZA.split(p.tekst):
-            if imya.search(_gladko(f)):
+            if f.strip() and (o_nas or imya.search(_gladko(f))):
                 fakty = [x for x, _ in st.ceny(f)] + TELEFON.findall(f)
                 pometka = " [ничего не знает]" if NE_ZNAET.search(f) else " [сверь: %s]" % ", ".join(fakty) if fakty else ""
                 nashlos.append("%s, «%s»: %s%s" % (p.razrez.sistema, p.vopros, st.szhat(f)[:260], pometka))
-    nashlos = list(dict.fromkeys(nashlos))
+    nashlos = sorted(dict.fromkeys(nashlos), key=lambda x: "[сверь" not in x)
     if nashlos:
         vyvod("\nЧто именно сказано о клинике (прочитай: бывают тёзки, старые цены и телефоны)")
-        for f in nashlos[:10]:
+        for f in nashlos[:FRAZ]:
             vyvod("  " + f)
-        if len(nashlos) > 10:
-            vyvod("  и ещё фраз: %d" % (len(nashlos) - 10))
+        if len(nashlos) > FRAZ:
+            vyvod("  и ещё фраз: %d, смотри сам снимок" % (len(nashlos) - FRAZ))
 
 
 # ---------- два снимка ----------

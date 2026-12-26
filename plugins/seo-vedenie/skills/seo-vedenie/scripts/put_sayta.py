@@ -32,6 +32,7 @@
 """
 import argparse
 import json
+import os
 import sys
 from datetime import date
 from pathlib import Path
@@ -45,7 +46,8 @@ STRANICA = KOREN / "put" / "shagi.md"  # у другого пути: shagi.md р
 STOLBCY = ["shag", "napravlenie", "status", "data", "kto_derzhit", "sleduyushchee", "srok", "dokazatelstvo"]
 GOTOVO, NE_NUZHNO = "готово", "не нужно"
 ZAKRYT = (GOTOVO, NE_NUZHNO)
-ZHDYOM_LYUDEY = {"ждём клинику": "клиника", "ждём руководителя": "руководитель", "ждём проект": "проект"}
+ZHDYOM_RUK = "ждём руководителя"
+ZHDYOM_LYUDEY = {"ждём клинику": "клиника", ZHDYOM_RUK: "руководитель", "ждём проект": "проект"}
 ZHDYOM_POISK = {"ждём Яндекс": "Яндекс", "ждём Google": "Google"}  # у каждого пути свой поисковик
 ZHDYOM = {**ZHDYOM_LYUDEY, **ZHDYOM_POISK}
 V_RABOTE, NE_NACHATO = "в работе", "не начато"
@@ -489,13 +491,18 @@ def tekst_gde(s):
                                           ", " + s["etap"]["chast"] if s["etap"]["chast"] else "", s["etap"]["vorota"])]
     if s["derzhit_vorota"]:
         rez.append("Ворота держит: %s (%s)." % (strokoy(s["derzhit_vorota"]), s["derzhit_vorota"]["status"]))
+    # Поломку нашли, правка готова, а слово за руководителем: это важнее любого следующего шага.
+    resheniya = [k for k in s["zhdyom"] if k["status"] == ZHDYOM_RUK]
+    if resheniya:
+        rez.append("Сначала решение руководителя:")
+        rez += ["  - %s" % strokoy(k) for k in resheniya]
     if s["sleduyushchiy"]:
         rez.append("Следующий шаг: %s." % strokoy(s["sleduyushchiy"]))
     else:
         rez.append("Следующего шага нет: всё открытое ждёт ответа." if s["zhdyom"] else "Открытых шагов нет.")
     if s["otmetka"]:
         rez.append("Последняя отметка %s, %d дн. назад." % (s["otmetka"], s["otmetka_dney"]))
-    for zag, spisok in (("Рядом, не дожидаясь", s["ryadom"]), ("Ждём", s["zhdyom"]), ("Срок прошёл", s["prosrocheno"])):
+    for zag, spisok in (("Рядом, не дожидаясь", s["ryadom"]), ("Ждём", [k for k in s["zhdyom"] if k["status"] != ZHDYOM_RUK]), ("Срок прошёл", s["prosrocheno"])):
         if spisok:
             rez.append(zag + ":")
             rez += ["  - %s" % strokoy(k) for k in spisok]
@@ -729,7 +736,9 @@ def main(argv=None):
             potok.reconfigure(encoding="utf-8")
         except (AttributeError, ValueError):
             pass
-    ap = argparse.ArgumentParser(description="Путь сайта: этап, следующий шаг, кого ждём.")
+    # Путь Google зовёт этот же файл: в справке и ошибках должно стоять имя, которое набрал человек.
+    ap = argparse.ArgumentParser(prog=os.environ.get("SEO_PUT_IMYA") or None,
+                                 description="Путь сайта: этап, следующий шаг, кого ждём.")
     ap.add_argument("--istochnik", default=str(ISTOCHNIK), help="источник другого пути (по умолчанию put/put-sayta.json)")
     pod = ap.add_subparsers(dest="komanda", required=True)
 

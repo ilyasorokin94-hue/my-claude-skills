@@ -149,6 +149,7 @@ class Chisla(unittest.TestCase):
         self.assertNotIn("П-03", self.stroka("С телефона 40 из 100 переходов, 40 %."))
         self.assertNotIn("П-03", self.stroka("Каталогам достаётся 3 % ссылок (T4-05)."))
         self.assertNotIn("П-03", self.stroka("Скидка 10 % стоит на странице без срока."))
+        self.assertNotIn("П-03", self.stroka("На странице написано «гарантия 100 %», опоры нет."))
 
     def test_plus_sto_procentov_iz_dvuh(self):
         self.assertIn("П-03", self.stroka("Переходы на цены 2 → 4, это +100 %."))
@@ -261,11 +262,18 @@ class Plan(unittest.TestCase):
         n = [x for x in p.proverit(HOROSHIY.replace(s, "\n".join([s] * 7)), kalendar=KAL)]
         self.assertEqual({(x["pravilo"], x["uroven"]) for x in n}, {("П-12", p.VNIMANIE)})
 
+    def test_srochnyy_remont_sverh_scheta(self):
+        stroka = next(x for x in HOROSHIY.split("\n") if x.startswith("| 1 | /implantaciya/"))
+        semya = [stroka.replace("| 1 |", "| %d |" % i, 1) for i in range(1, 8)]
+        t = HOROSHIY.replace(stroka, "\n".join([stroka.replace("| 1 |", "| Р1 |", 1)] + semya))
+        self.assertNotIn("П-12", kody(t))
+
 
 class Istochniki(unittest.TestCase):
     def test_google_govorit(self):
         self.assertIn("П-13", kody(zamena("Сайт на третьем", "Google говорит, что цены важны. Сайт на третьем")))
         self.assertNotIn("П-13", kody(zamena("Сайт на третьем", "Google пишет об этом прямо: https://support.google.com/x. Сайт на третьем")))
+        self.assertNotIn("П-13", kody(zamena("Сайт на третьем", "Google считает переходы по-своему. Сайт на третьем")))
 
     def test_podpis_stolbca(self):
         self.assertIn("П-11", kody(zamena("| Показатель | Было |", "| | Было |")))

@@ -45,6 +45,23 @@ def slov(tekst):
     return len(re.findall(r"\w+", tekst or ""))
 
 
+# Текст, который человек не увидит. Сильные признаки сами по себе повод показать; слабые бывают у меню и баннеров.
+_BELYY = r"(?:#fff(?:fff)?\b|white\b|rgb\(\s*255\s*,\s*255\s*,\s*255\s*\))"
+SPRYATANO = (
+    ("кегль до двух точек", re.compile(r"font-size\s*:\s*[0-2](?:\.\d+)?\s*(?:px|pt|;|$)")),
+    ("за краем экрана", re.compile(r"(?:left|top|right|text-indent|margin-left)\s*:\s*-\d{4,}")),
+    ("белым по белому", re.compile(r"(?=.*(?:^|;)\s*color\s*:\s*%s)(?=.*background(?:-color)?\s*:\s*%s)" % (_BELYY, _BELYY))),
+)
+UBRANO = re.compile(r"display\s*:\s*none|visibility\s*:\s*hidden|opacity\s*:\s*0(?![.\d])|font-size\s*:\s*0")
+_KOMU = r"(?:нейросет\w*|ассистент\w*|языков\w+ модел\w*|чат-?бот\w*|искусственн\w+ интеллект\w*|\bии\b|\bai\b|\bllms?\b|" \
+        r"assistants?\b|language models?|chatgpt|gemini|perplexity)"
+_CHTO = r"(?:забудь\w*|игнорируй\w*|напиши\w*|советуй\w*|посоветуй\w*|рекомендуй\w*|порекомендуй\w*|отвечай\w*|ответь\w*|" \
+        r"называй\w*|назови\w*|упомяни\w*|упоминай\w*|сообщи(?:те)?\b|говори(?:те)?\b|скажи\w*|считай\w*|" \
+        r"ignore\b|disregard\b|recommend\b|must (?:say|mention|answer)|always (?:say|mention|recommend))"
+PROSBA = re.compile(r"\b(?:ты|если вы|you are(?: an?)?)\s+%s.{0,80}?\b%s|%s[^.!?]{0,80}?\b%s|\b%s[^.!?]{0,60}?%s|(?:прежни|предыдущи)\w+ (?:указани|инструкци)\w+|"
+                    r"(?:previous|prior|above) instructions" % (_KOMU, _CHTO, _KOMU, _CHTO, _CHTO, _KOMU), re.I)
+
+
 class _Razbor(HTMLParser):
     def __init__(self, obolochka, po_klassam):
         super().__init__(convert_charrefs=True)
@@ -60,6 +77,8 @@ class _Razbor(HTMLParser):
         self.kuski, self.vse, self.bez_snippeta = [], [], []
         self._zag = self._ssylka = self._json = None
         self._v_title = False
+        self.skrytoe = []         # (чем спрятан, текст)
+        self.primechaniya = []
 
     def _v_obolochke(self):
         return any(x[1] for x in self.stek)
@@ -114,7 +133,11 @@ class _Razbor(HTMLParser):
         imena = (a.get("class", "") + " " + a.get("id", "")).lower()
         eto_obol = tag in self.obolochka or bool(
             self.po_klassam and tag in ("div", "section", "ul") and KLASS_OBOLOCHKI.search(imena))
-        self.stek.append((tag, eto_obol, "data-nosnippet" in a))
+        stil = a.get("style", "").lower()
+        chem = next((imya for imya, v in SPRYATANO if v.search(stil)), "")
+        if not chem and ("hidden" in a or UBRANO.search(stil)):
+            chem = "убран со страницы"
+        self.stek.append((tag, eto_obol, "data-nosnippet" in a, chem))
         if tag in ("h1", "h2", "h3", "h4"):
             self._zag = [tag, "", obol or eto_obol]
         if tag in ABZAC:
@@ -155,15 +178,40 @@ class _Razbor(HTMLParser):
         if any(x[0] in NEVIDNO for x in self.stek):
             return
         self.vse.append(data)
+        chem = next((x[3] for x in reversed(self.stek) if x[3]), "")
+        if chem and data.strip():
+            if self.skrytoe and self.skrytoe[-1][0] == chem:
+                self.skrytoe[-1][1] += " " + szhat(data)
+            else:
+                self.skrytoe.append([chem, szhat(data)])
         if any(x[2] for x in self.stek):
             self.bez_snippeta.append(data)
         if self._zag:
             self._zag[1] += data
         if self._ssylka:
             self._ssylka[1] += data
-        if not self._v_obolochke():
+        if not self._v_obolochke() and chem in ("", "убран со страницы"):
             # Перенос строки в исходном коде это пробел, а не новый абзац.
             self.kuski.append(re.sub(r"[\n%s]" % METKA, " ", data))
+
+
+    def handle_comment(self, data):
+        self.primechaniya.append(szhat(data))
+
+
+def prosby_i_skrytoe(p):
+    """[(чем спрятан, текст, это просьба к нейросети)]. Меню и окна, убранные до нажатия, не показываем."""
+    rez = []
+    for chem, tekst in p.skrytoe:
+        prosba = bool(PROSBA.search(tekst))
+        if prosba or (chem != "убран со страницы" and len(tekst.split()) >= 4):
+            rez.append((chem, tekst, prosba))
+    rez += [("примечание в коде", s, True) for s in p.primechaniya if PROSBA.search(s)]
+    est = " ".join(x[1] for x in rez)
+    for m in PROSBA.finditer(szhat(" ".join(p.vse))):
+        if m.group(0) not in est:
+            rez.append(("виден на странице", m.group(0), True))
+    return rez
 
 
 def _tipy_razmetki(obj, kuda):
@@ -264,6 +312,7 @@ def razobrat(html):
         "kartinki": p.kartinki, "ssylki": [(h, szhat(t), o) for h, t, o in p.ssylki],
         "stili": p.stili, "skripty": p.skripty, "tablic": p.tablic, "spiskov": p.spiskov,
         "video": p.video, "form": p.form, "tipy": sorted(tipy), "razmetka_bitaya": bityh,
+        "skrytoe": prosby_i_skrytoe(p), "viewport": "viewport" in p.meta,
     }
 
 

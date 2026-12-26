@@ -23,8 +23,8 @@ spravochnik/oshibki-modeli.md):
 Скрипт не проверяет, верен ли вывод: это задача второго взгляда.
 
 Примеры:
-  python proverka_otcheta.py <база>/seo/google/otchety/2027-01-20/otchet.md
-  python proverka_otcheta.py otchet.md --dannye <база>/seo/google/dannye
+  python proverka_otcheta.py <база>/seo/google/otchety/2027-01-20.md
+  python proverka_otcheta.py otchety/2027-01-20.md --dannye <база>/seo/google/vygruzka-2027-01-20
   python proverka_otcheta.py soobshchenie.txt --korotko
 
 Код возврата: 0 чисто, 2 файл не прочитан, 3 есть «стоп».
@@ -44,6 +44,7 @@ STOP, VNIMANIE = "стоп", "внимание"
 NEDEL_DO_SUDA = 28          # раньше четырёх недель о результате не судим
 MALO = 10                   # при такой базе проценты не пишем
 RABOT_V_PLANE = 7
+REMONT = re.compile(r"[рp]\s?\d")
 PROBEL = "[ \u00a0\u202f]"
 CHISLO = r"(?:\d{1,3}(?:" + PROBEL + r"\d{3})+|\d+)(?:[.,]\d+)?"
 PARA = re.compile(r"(?<![\d.,])(" + CHISLO + r")\s*(?:→|->)\s*(" + CHISLO + r")(?![.,]?\d)")
@@ -93,7 +94,7 @@ MIF_V_PLANE = re.compile(r"llms\.txt|балл\w* (?:готовности|e-?e-?a
                          r"разметк\w*[^|.]{0,30}(?:для|ради) (?:ии|нейросет)")
 NE_MIF = re.compile(r"\bмиф|не влия|не причин|гипотез|не доказан|не помога|не делаем|не нуж|убрать|удалить")
 SREDNYAYA = re.compile(r"средн\w+ (?:позици\w*|мест\w*)")
-GOVORYAT = re.compile(r"google (?:говорит|пишет|советует|рекомендует|подтверди\w+|заяви\w+|требует|считает)|по словам google|"
+GOVORYAT = re.compile(r"google (?:говорит|пишет|советует|рекомендует|подтверди\w+|заяви\w+|требует)|по словам google|"
                       r"исследовани[еяй] (?:показ|подтвер|говор|доказ)|по данным исследован|доказано, что|эксперты (?:счита|говор)|"
                       r"специалисты (?:счита|говор)|известно, что")
 ZAYAVKI = re.compile(r"(?:\d\s*(?:новых )?(?:заяв|запис(?:ей|и|ь)|пациент|звонк))|(?:заяв\w*|запис(?:ей|и|ь)|звонк\w*)[^|.\d]{0,20}\d")
@@ -285,7 +286,8 @@ def p03(o):
     for s in o.shapka + o.stroki:
         if s.razdel and any(x in s.razdel for x in NE_CIFRY):
             continue
-        if not PROCENT.search(s.t) or SSYLKA.search(s.t) or CENA.search(s.z) or \
+        # «гарантия 100 %» в кавычках это слова сайта или нейросети, а не наша цифра
+        if not PROCENT.search(re.sub(r"«[^»]*»", "«»", s.t)) or SSYLKA.search(s.t) or CENA.search(s.z) or \
                 KORIDOR.search(s.z) and not SDVIG.search(s.z):
             continue
         m = PARA.search(s.t) or S_DO.search(s.z)
@@ -510,8 +512,9 @@ def p12(o):
         adres = s.yacheyka(PLAN[0][1])
         if adres and "адрес" not in pusto and not ADRES.search(nizh(adres)):
             rez.append(_n("П-12", STOP, s.n, "«%s» не адрес: укажите страницу" % adres, s.t))
-    if len(plan) > RABOT_V_PLANE:
-        rez.append(_n("П-12", VNIMANIE, plan[RABOT_V_PLANE].n, "работ %d: больше семи за круг не вносят, оставьте главное" % len(plan)))
+    raboty = [s for s in plan if not REMONT.match(nizh(s.yacheyka("№") or ""))]      # Р1, Р2: срочный ремонт сверх счёта
+    if len(raboty) > RABOT_V_PLANE:
+        rez.append(_n("П-12", VNIMANIE, raboty[RABOT_V_PLANE].n, "работ %d: больше семи за круг не вносят, оставьте главное" % len(raboty)))
     return rez
 
 

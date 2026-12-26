@@ -483,6 +483,12 @@ def po_dannym(site: str, start: date, end: date, args) -> tuple:
         return start, end
     dni = [r["keys"][0] for r in analytics(site, end - timedelta(days=9), end, ["date"], [], args) if r.get("impressions")]
     if not dni:
+        vse = [r["keys"][0] for r in analytics(site, date.today() - timedelta(days=485), date.today() - timedelta(days=1),
+                                               ["date"], [], args) if r.get("impressions")]
+        if vse and date.fromisoformat(min(vse)) > end:
+            print(f"Данные этого сайта в Google начинаются с {ru(date.fromisoformat(min(vse)))}: "
+                  "за выбранный период их нет, сравнить не с чем. Это не поломка")
+            return start, end
         print(f"ВНИМАНИЕ: с {ru(end - timedelta(days=9))} по {ru(end)} у сайта нет ни одного показа. Это обрыв данных или "
               "закрытый сайт, а не обычное падение: проверить inspect, robots.txt и права на ресурс")
         return start, end
@@ -735,6 +741,31 @@ def cmd_ai(args) -> int:
     return 0
 
 
+def vypavshie(site, start, end, new: dict, filters, args) -> list:
+    """Страницы, у которых за 90 дней показы были, а за последний период их почти нет: [(адрес, показы, переходы, день)].
+
+    Сравнение двух соседних отрезков такую страницу прячет: если она пропала раньше, пусто с обеих сторон."""
+    davno = end - timedelta(days=89)
+    if davno >= start:
+        return []
+    bylo = by_key(split_pages(analytics(site, davno, start - timedelta(days=1), ["page"], filters, args))[0])
+    dney = (start - davno).days
+    rez = []
+    for url, r in bylo.items():
+        c, i = pair(r)
+        zhdali = i * ((end - start).days + 1) / dney
+        if i >= 30 and zhdali >= 10 and new.get(url, (0, 0))[1] <= 0.05 * zhdali:
+            rez.append((url, i, c))
+    rez.sort(key=lambda x: (-x[2], -x[1], x[0]))
+    gotovo = []
+    for url, i, c in rez[:5]:
+        dni = analytics(site, davno, end, ["date"], filters + [{"dimension": "page", "operator": "equals",
+                                                                "expression": url}], args)
+        dni = [r["keys"][0] for r in dni if r.get("impressions")]
+        gotovo.append((url, i, c, date.fromisoformat(max(dni)) if dni else None))
+    return gotovo + [(u, i, c, None) for u, i, c in rez[5:]]
+
+
 def cmd_why(args) -> int:
     site = resolve_site(args.site)
     start, end = date_range(args)
@@ -767,8 +798,33 @@ def cmd_why(args) -> int:
               f"{res['ctr_vnutri_posle']:g}%")
     else:
         print(f"CTR {res['ctr_vne_do']:g}% → {res['ctr_vne_posle']:g}%. Доли ответов нейросети нет: {note}")
-    print(f"ВЫВОД: {res['vyvod']}")
-    if res["kod"] not in ("bez_izmeneniy", "malo", "shum"):
+    old = {k: pair(r) for k, r in by_key(split_pages(analytics(site, *prev, ["page"], filters, args))[0]).items()}
+    new = {k: pair(r) for k, r in by_key(split_pages(analytics(site, start, end, ["page"], filters, args))[0]).items()}
+    out = []
+    for url in set(old) | set(new):
+        (c1, i1), (c2, i2) = old.get(url, (0, 0)), new.get(url, (0, 0))
+        out.append([url, c1, c2, c2 - c1, i1, i2, "шум" if razbor.shum(c1, c2)["eto_shum"] else "сдвиг"])
+    out.sort(key=lambda x: (-abs(x[3]), -abs(x[5] - x[4]), x[0]))
+    upali = vypavshie(site, start, end, new, filters, args)
+    sdvinulis = [x for x in out if x[6] == "сдвиг" and x[0] not in {u[0] for u in upali}]
+    tiho = res["kod"] in ("bez_izmeneniy", "malo", "shum")
+    if tiho and (upali or sdvinulis):
+        print(f"ВЫВОД: по сайту целиком {res['sdvig']:+d}, это внутри разброса, но у отдельных страниц сдвиг есть. "
+              "Смотреть их, а не сумму")
+    else:
+        print(f"ВЫВОД: {res['vyvod']}")
+    if upali:
+        print("ВЫПАЛИ ИЗ ПОКАЗОВ (за 90 дней показы были, сейчас почти нет). Сначала они: inspect, код ответа, noindex, "
+              "переадресация")
+        for url, i, c, den in upali[:5]:
+            print(f"  {url}: раньше показов {i}, переходов {c}" + (f", последний показ {ru(den)}" if den else ""))
+        if len(upali) > 5:
+            print(f"  и ещё страниц: {len(upali) - 5}")
+    if tiho and sdvinulis:
+        print("Сдвиг больше разброса: " + "; ".join(f"{x[0]} {x[1]} → {x[2]}" for x in sdvinulis[:3])
+              + (f"; ещё {len(sdvinulis) - 3}" if len(sdvinulis) > 3 else "")
+              + f". Страниц в сравнении {len(out)}: одна из двадцати выходит за разброс и случайно")
+    if not tiho:
         print(f"Из чего сложилось {res['sdvig']:+d}:")
         for name, value in res["stroki"].items():
             if known or name in ("pokazy", "ctr_vne"):
@@ -784,13 +840,6 @@ def cmd_why(args) -> int:
         print(f"Период {days} дн. не кратен неделе, выходные легли неровно: берите 28")
     warn_events(prev, (start, end), {"pokazy", "ctr", "ai"} | ({"discover"} if args.type == "discover" else set()),
                 args.country, limit=4)
-    old = {k: pair(r) for k, r in by_key(split_pages(analytics(site, *prev, ["page"], filters, args))[0]).items()}
-    new = {k: pair(r) for k, r in by_key(split_pages(analytics(site, start, end, ["page"], filters, args))[0]).items()}
-    out = []
-    for url in set(old) | set(new):
-        (c1, i1), (c2, i2) = old.get(url, (0, 0)), new.get(url, (0, 0))
-        out.append([url, c1, c2, c2 - c1, i1, i2, "шум" if razbor.shum(c1, c2)["eto_shum"] else "сдвиг"])
-    out.sort(key=lambda x: (-abs(x[3]), -abs(x[5] - x[4]), x[0]))
     header = ["page", "clicks_prev", "clicks", "clicks_delta", "impr_prev", "impr", "noise"]
     path = write_tsv(f"why_{slug(site)}_{start}_{end}{filtry(args)}.tsv", header, out)
     if out:
@@ -875,6 +924,90 @@ def cmd_trend(args) -> int:
         print(f"До {ru(CLEAN_START)} Google записывал показы с искажением: форме показов не верим, смотрите клики")
     print(f"({fresh})")
     print(f"Файл: {path}")
+    return 0
+
+
+def prochitat_tipy(put: str) -> list:
+    """Файл «адрес, тип»: через табуляцию, точку с запятой или запятую; звёздочка в конце адреса значит «всё, что начинается так»."""
+    try:
+        stroki = open(put, encoding="utf-8-sig").read().splitlines()
+    except OSError as exc:
+        raise GscError(f"не открыть {put}: {exc.strerror}")
+    rez = []
+    for s in stroki:
+        chasti = [x.strip() for x in re.split(r"\t|;|,", s) if x.strip()]
+        if len(chasti) < 2 or s.lstrip().startswith("#"):
+            continue
+        put_str = re.sub(r"^https?://[^/]+", "", chasti[0])
+        if put_str.startswith("/"):
+            rez.append((put_str, chasti[1]))
+    if not rez:
+        raise GscError(f"в {put} нет строк «адрес, тип», например: /uslugi/implantaciya/<табуляция>услуги и цены")
+    return rez
+
+
+def tip_adresa(url: str, tipy: list) -> str:
+    """Точный адрес главнее звёздочки, длинная звёздочка главнее короткой."""
+    put = re.sub(r"^https?://[^/]+", "", url).split("?")[0] or "/"
+    for a, tip in tipy:
+        if not a.endswith("*") and a.rstrip("/") == put.rstrip("/"):
+            return tip
+    zv = [(len(a), tip) for a, tip in tipy if a.endswith("*") and put.startswith(a[:-1])]
+    return max(zv)[1] if zv else "остальное"
+
+
+def cmd_okna(args) -> int:
+    """Два и больше отрезков рядом, страницы сложены по типам. Главная цифра и проверки «до и после даты»."""
+    site = resolve_site(args.site)
+    okna = []
+    for o in args.okno or []:
+        m = re.fullmatch(r"(\d{4}-\d\d-\d\d):(\d{4}-\d\d-\d\d)", o)
+        if not m:
+            raise GscError(f"--okno {o}: нужно ГГГГ-ММ-ДД:ГГГГ-ММ-ДД")
+        a, b = (date.fromisoformat(x) for x in m.groups())
+        if a > b:
+            raise GscError(f"--okno {o}: начало позже конца")
+        okna.append((a, b))
+    if not okna:
+        a, b = po_dannym(site, *date_range(args), args)
+        okna = [previous(a, b), (a, b)]
+    tipy = prochitat_tipy(args.tipy) if args.tipy else []
+    filters = build_filters(args)
+    imya = [{"dimension": "query", "operator": "includingRegex", "expression": args.brand}] if args.brand else None
+    itogi, stranicy, po_imeni = {}, {}, [0 for _ in okna]
+    for n, (a, b) in enumerate(okna):
+        s_imenem = {u: pair(r) for u, r in by_key(split_pages(
+            analytics(site, a, b, ["page"], filters + imya, args))[0]).items()} if imya else {}
+        for url, r in by_key(split_pages(analytics(site, a, b, ["page"], filters, args))[0]).items():
+            c, i = pair(r)
+            minus = s_imenem.get(url, (0, 0))
+            c, i = max(0, c - minus[0]), max(0, i - minus[1])
+            po_imeni[n] += minus[0]
+            tip = tip_adresa(url, tipy) if tipy else "все страницы"
+            for kuda, klyuch in ((itogi, tip), (stranicy, url)):
+                x = kuda.setdefault(klyuch, [[0, 0] for _ in okna])
+                x[n][0] += c
+                x[n][1] += i
+    print(f"{site}  переходы и показы по отрезкам" + (f", без запросов с именем «{args.brand}»" if args.brand else ", все запросы"))
+    header = ["tip"] + [f"{chto} {a:%d.%m}-{b:%d.%m}" for a, b in okna for chto in ("переходы", "показы")]
+    poryadok = list(dict.fromkeys(tip for _, tip in tipy)) + ["остальное", "все страницы"]
+    ryady = [[tip] + [x for para in itogi[tip] for x in para] for tip in poryadok if tip in itogi]
+    print_table(header, ryady, 20)
+    dlina = {(b - a).days + 1 for a, b in okna}
+    if len(dlina) > 1:
+        print(f"Отрезки разной длины ({', '.join(str(x) for x in sorted(dlina))} дн.): сравнивать нельзя, возьмите одинаковые")
+    elif len(okna) == 2:
+        for r in ryady:
+            s = razbor.shum(r[1], r[3])
+            print(f"  {r[0]}: {r[1]} → {r[3]}, " + ("внутри обычного разброса" if s["eto_shum"] else "больше обычного разброса")
+                  + f" (±{s['koridor']:g})")
+    if args.brand:
+        print(f"Переходов по имени (видимые запросы): {' → '.join(str(x) for x in po_imeni)}. Скрытые Google запросы остались "
+              "в таблице выше: часть из них тоже с именем, на страницах услуг и цен таких обычно мало")
+    fayl = f"okna_{slug(site)}_{okna[0][0]}_{okna[-1][1]}{filtry(args)}{'_bez-imeni' if args.brand else ''}.tsv"
+    polno = [[u, tip_adresa(u, tipy) if tipy else ""] + [x for para in v for x in para]
+             for u, v in sorted(stranicy.items(), key=lambda p: (-sum(x[0] for x in p[1]), p[0]))]
+    print(f"Файл: {write_tsv(fayl, ['page'] + header, polno)}")
     return 0
 
 
@@ -1156,6 +1289,13 @@ def main(argv=None) -> int:
     p.add_argument("--site", required=True)
     p.add_argument("--weeks", type=int, default=16)
     p.add_argument("--metric", default="clicks", choices=["clicks", "impressions"])
+    add_period(p)
+    p = sub.add_parser("okna", parents=[kuda], help="отрезки рядом, страницы сложены по типам")
+    p.add_argument("--site", required=True)
+    p.add_argument("--okno", action="append", metavar="С:ПО", help="ГГГГ-ММ-ДД:ГГГГ-ММ-ДД, повторить для каждого "
+                                                                   "отрезка; без ключа прошлый период и этот")
+    p.add_argument("--tipy", help="файл «адрес<табуляция>тип»: /uslugi/*, «услуги и цены»")
+    p.add_argument("--brand", help="regex имени клиники: такие запросы убрать")
     add_period(p)
     p = sub.add_parser("events")
     p.add_argument("--days", type=int, default=180)

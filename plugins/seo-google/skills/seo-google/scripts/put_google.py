@@ -14,6 +14,7 @@ Google лежат здесь, в put/put-google.json. Команды те же:
 
 Коды выхода те же: 0 порядок, 2 ошибка, 3 прошёл срок ответа.
 """
+import os
 import subprocess
 import sys
 from pathlib import Path
@@ -45,7 +46,7 @@ def main(argv=None):
     if not cmd:
         print("Ошибка: %s." % beda, file=sys.stderr)
         return 2
-    return subprocess.run(cmd).returncode
+    return subprocess.run(cmd, env=dict(os.environ, SEO_PUT_IMYA="put_google.py")).returncode
 
 
 if __name__ == "__main__":
