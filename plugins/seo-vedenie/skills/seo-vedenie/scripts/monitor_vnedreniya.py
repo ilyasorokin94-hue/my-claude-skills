@@ -357,7 +357,7 @@ def zapusk(a, proverit=sverka_stranic.proverit, srok=None):
     for sayt_, (dob, ubr) in izm_robots.items():
         print("  [жёлтое] robots.txt %s изменился: %s" % (sayt_, "; ".join(["+ " + s for s in dob] + ["- " + s for s in ubr])[:200]))
     if sert:
-        print(stroka_serta or "%s%s." % (sert["tekst"][0].upper(), sert["tekst"][1:]))
+        print(stroka_serta or "%s%s" % (sert["tekst"][0].upper(), sert["tekst"][1:]))
     for z in vylozheny:
         print("Выложено: %s %s -> «Выложено: %s»%s" % (z["nomer"], z["stranica"], z["vylozheno"],
                                                        "" if a.zapisat else " (без --zapisat в журнал не записано)"))

@@ -24,6 +24,8 @@
   (так у трёх из 79 страниц клиник, на которых снимали порог) или город
   стоит чаще, чем раз в сто слов (у четырёх из 79). Это флаг «перечитать»,
   а не нарушение: нормы частоты у поисковиков нет;
+- латинские буквы внутри русского слова («cтoматология»): глаз их не видит,
+  а поиск такое слово не узнаёт. Бренды латиницей не трогает;
 - --meta: title до 70 знаков, description до 160, без эмодзи и
   плейсхолдеров, маркеры группы (--marker), без рейтинга, числа отзывов и
   акций со сроком.
@@ -48,7 +50,7 @@ from pathlib import Path
 
 BLOK, FLAG_YURISTU, FLAG, MOZHNO = "блок", "флаг юристу", "флаг", "можно с подтверждением"
 TITLE_MAX, DESCRIPTION_MAX = 70, 160
-# Пороги повторов сняты 26.12.2026 с 79 страниц стоматологий (данные PR-CY, CC BY 4.0). Это не норма поисковика.
+# Пороги повторов сняты 26.12.2026 с 79 страниц стоматологий (данные PR-CY, CC BY 4.0, https://pr-cy.ru/news/p/10760-ai-citations-alice-google-research). Это не норма поисковика.
 POVTOR_SLOV, POVTOR_DOLYA, GOROD_DOLYA, GOROD_RAZ = 200, 0.07, 0.01, 4
 
 # (метка, регулярное выражение, статья, основа для подтверждения фактами или None)
@@ -119,6 +121,18 @@ def kuski_dlya_proverki(tekst):
     return rez
 
 
+BUKVY = re.compile(r"[A-Za-zА-Яа-яЁё]{3,}")
+KIRILLICA, LATINICA = re.compile(r"[А-Яа-яЁё]"), re.compile(r"[A-Za-z]")
+POHOZHIE = set("aceopxykmthbuABCEHKMOPTXY")
+
+
+def smes_alfavitov(s):
+    """Русские слова, в которые попали похожие латинские буквы -> [совпадение]. «Invisalignом» сюда не входит."""
+    return [m for m in BUKVY.finditer(s)
+            if KIRILLICA.search(m.group(0)) and LATINICA.search(m.group(0))
+            and set(LATINICA.findall(m.group(0))) <= POHOZHIE]
+
+
 def okno(s, m, shirina=45):
     """Фрагмент строки вокруг совпадения, чтобы было видно, что нашлось."""
     nachalo, konec = max(0, m.start() - shirina), min(len(s), m.end() + shirina)
@@ -151,6 +165,10 @@ def proverit_kuski(kuski, rezhim="tz", fakty=None, stop_list=()):
         for m in PLACEHOLDER.finditer(s):
             nahodki.append(_naydeno(obshchiy, "плейсхолдер «%s»" % m.group(0), i, okno(s, m),
                                     "подставить факт клиники или «[уточнить]» и вопрос клинике"))
+        for m in smes_alfavitov(s):
+            nahodki.append(_naydeno(obshchiy, "латинские буквы в русском слове «%s»: %s" % (
+                m.group(0), ", ".join(sorted(set(LATINICA.findall(m.group(0)))))), i, okno(s, m),
+                "набрать слово заново русскими буквами: поиск его не узнаёт"))
         n_utochnit = len(UTOCHNIT.findall(s))
         if n_utochnit and rezhim != "chernovik":
             nahodki.append(_naydeno(obshchiy, "«[уточнить]» %d шт.: текст не готов к выкладке" % n_utochnit, i, s,
@@ -194,6 +212,9 @@ def proverit_meta(vid, tekst, rezhim="tz", markery=(), i=0):
         nahodki.append(_naydeno(obshchiy, "%s длиннее %d знаков (%d)" % (vid, predel, len(tekst)), i, tekst, "сократить"))
     if EMODZI.search(tekst):
         nahodki.append(_naydeno(obshchiy, "%s с эмодзи" % vid, i, tekst, "убрать эмодзи"))
+    for m in smes_alfavitov(tekst):
+        nahodki.append(_naydeno(obshchiy, "%s: латинские буквы в русском слове «%s»" % (vid, m.group(0)), i, tekst,
+                                "набрать слово заново русскими буквами"))
     if META_LISHNEE.search(tekst):
         nahodki.append(_naydeno(FLAG, "%s: рейтинг, число отзывов, акция со сроком или время до метро" % vid, i, tekst,
                                 "убрать: быстро устаревает (компас 3)"))

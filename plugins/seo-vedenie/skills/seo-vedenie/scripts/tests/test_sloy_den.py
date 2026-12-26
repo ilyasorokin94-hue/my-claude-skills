@@ -345,6 +345,7 @@ class Monitor(Baza):
             kod, vyvod = tiho(monitor_vnedreniya.zapusk, a, self.sayt(1), srok)
             self.assertEqual(kod, kod_zhdem, vyvod)
             self.assertIn(slova, vyvod)
+            self.assertNotIn("..", vyvod.split("Снимок:")[0])
             self.assertEqual(storozh.monitor(self.seo)[:2], (den, kod_zhdem == 3))
         # Сертификат на шесть дней: четыре дня до конца это ещё порядок.
         self.assertEqual(sertifikat.ocenit("a", date(2026, 12, 11), date(2026, 12, 17), den)["uroven"], "")

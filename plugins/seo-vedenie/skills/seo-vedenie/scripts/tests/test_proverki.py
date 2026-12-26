@@ -80,6 +80,15 @@ class ProverkaTeksta(unittest.TestCase):
         self.assertIn("имплантация", " ".join(n["pravilo"] for n in naydeno))
         self.assertEqual(proverka_teksta.povtory("имплантация " * 50), [])  # короткий текст не судим
 
+    def test_latinskie_bukvy_v_russkom_slove(self):
+        u = self.urovni("Имплaнтация зубов: консультация хирурга.")  # «a» латинская
+        self.assertEqual([x[0] for x in u], [proverka_teksta.BLOK])
+        self.assertIn("латинские буквы", u[0][1])
+        self.assertEqual(self.urovni("Лечим элайнерами Invisalign, снимок 3D-томографа, pH-баланс."), [])
+        self.assertEqual(self.urovni("Ставим импланты Straumannовской линейки."), [])  # бренд с русским хвостом
+        n = proverka_teksta.proverit_meta("title", "Cтоматология в Городе", "tz")  # «C» латинская
+        self.assertTrue(any("латинские буквы" in x["pravilo"] for x in n))
+
     def test_meta(self):
         n = proverka_teksta.proverit_meta("title", "⭐ Брекеты " + "очень " * 15, "tz", ["брекет", "город"])
         pravila = " ".join(x["pravilo"] for x in n)
