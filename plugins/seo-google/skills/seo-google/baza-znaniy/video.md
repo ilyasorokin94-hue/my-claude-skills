@@ -279,3 +279,36 @@
 | IIvIRgpCOqc | Analyzing drops in Google Search traffic - Google Search Console Training | Google Search Central | ≈ дек 2023 | 6 |
 | RSstLmprj_s | Google Search Console for AI Visibility: What Actually Matters with Matt from SEO Gets | Patrick Rice | ≈ дек 2026 | 22 |
 | RB0XFVlaaek | Joy Hawkins: Google Search Console Is Showing Fake Clicks (And Rank Trackers Are Wrong) | Edward Sturm and Sterling Sky Inc | ≈ ноя 2026 | 36 |
+
+## 20. Ссылки, упоминания и бренд
+
+| ID | Название | Кто говорит | Дата | Минут |
+|---|---|---|---|---|
+| YNUY_pW_25k | A Ridiculously Straightforward Guide to Link Building (2027) | Semrush Insights | ≈ окт 2026 | 16 |
+| VOb_QjlrgpE | 12 Brand Authority Signals That Make AI Recommend You | Semrush Insights | ≈ июн 2026 | 16 |
+| ROa3J3eDGWE | Нужны ли ссылки в 2026 году? | SEOquick | ≈ июн 2026 | 16 |
+| qANmYBWmBmA | Продвижение в Google: база по ссылочному SEO в 2026 году | Айрат Рахимзянов | ≈ дек 2025 | 11 |
+| HgdOUsSpf-A | Marketers Gave Up On Backlinks Too Soon | Semrush Insights | ≈ сен 2026 | 6 |
+| _aU127jtWTo | Local Link-Building for Clinics: Simple Strategies That Boost Your Google Rankings | Propel Marketing & Design, Inc. | ≈ мар 2026 | 29 |
+| jIV2cHL0eCk | Ссылки в SEO 2026: Какие приносят рост, а какие убивают сайт | Скобеев и Партнеры SEO | ≈ июн 2026 | 9 |
+| 677y13NaNgE | I spent $97,819 to learn Digital PR. Here’s what happened… | Matt Diggity | ≈ дек 2024 | 13 |
+| WS-7NrmP19I | How Digital PR Actually Gets You Into AI Answers with Ross Hudgens | BuzzStream | ≈ окт 2026 | 43 |
+| QUhs8YNH4eA | Healthcare Backlinks: Get Published + Earn Authority Links & AI Mentions (How It Works) | pinny surkis | ≈ янв 2026 | 4 |
+| vRXXk7XERro | Влияние ссылок на нейросети и продажи | Михаил Шакин SEO | ≈ ноя 2026 | 68 |
+| YG_3wagSyag | The Link Building Strategy That Actually Moves Local Rankings Most Local SEOs Do This Wrong | The Branding Agency | ≈ июл 2026 | 14 |
+
+## 21. Google в России и план на 2027 год
+
+| ID | Название | Кто говорит | Дата | Минут |
+|---|---|---|---|---|
+| zlf1SonQ0i0 | Кейс: Рост в ИИ-поиске и +120% трафика. Как один SEO-специалист заменяет команду из 5 человек | SEO от Ant-Team | ≈ окт 2026 | 12 |
+| 1VybzK7d16c | Google предупредил: как подготовиться к декабрьскому апдейту 2026 | SEOquick | ≈ дек 2026 | 8 |
+| 4a-W0liaIlU | 5 Ways I'm Preparing My SEO for 2027 | Semrush Insights | ≈ окт 2026 | 9 |
+| OFSc4AMNzug | GOOGLE УБИЛ SEO? САМОЕ КРУПНОЕ ОБНОВЛЕНИЕ ПОИСКА ЗА 25 ЛЕТ | Rush Agency / SEO для бизнеса | ≈ июл 2026 | 15 |
+| aZT5Iv2EgrI | Олег Шестаков, "Черное SEO в эпоху AI: как манипулировать Google и LLM в 2026 году" | iGaming & Affiliate Conference MAC’26 | ≈ июл 2026 | 27 |
+| WIhqCJw0bsA | Тренды SEO – 2027: что сбылось и какие прогнозы на год | SEO от Ant-Team | ≈ дек 2026 | 28 |
+| _Nb1QPEAa_Y | Продвижение в Google для среднего и крупного бизнеса: система автоматизации для роста дохода | Михаил Шакин SEO | ≈ дек 2026 | 65 |
+| sIiavyvo1tk | What Changed in Google Search in 2026 (And 2027 Predictions) | Rank Math SEO | ≈ дек 2026 | 25 |
+| HgjnycunZjM | Как продвинуть страницы услуг в Google? | Михаил Шакин SEO | ≈ мая 2026 | 8 |
+| WnJWlQ6y5Mk | We Tested Every SEO Strategy. Only These 5 Really Work. | Exposure Ninja | ≈ дек 2025 | 21 |
+| wO28FZWmVwE | The 2027 SEO & GEO Checklist (What Your Site Might Be Missing) | Rank Math SEO | ≈ ноя 2026 | 17 |
