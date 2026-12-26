@@ -34,6 +34,8 @@ load_config() {
         # shellcheck disable=SC1090
         . "$CONFIG_FILE"
     fi
+    load_shared_yandex_token
+    YANDEX_METRIKA_TOKEN="${YANDEX_METRIKA_TOKEN:-${YANDEX_OAUTH_TOKEN:-}}"
 
     if [ -z "${YANDEX_METRIKA_TOKEN:-}" ]; then
         echo "Error: YANDEX_METRIKA_TOKEN not found." >&2
@@ -41,6 +43,24 @@ load_config() {
         exit 1
     fi
     require_single_line "$YANDEX_METRIKA_TOKEN" "OAuth-токен"
+}
+
+# One OAuth token can serve Webmaster and Metrika. It lives outside the skill
+# folder, so reinstalling a skill does not touch it.
+load_shared_yandex_token() {
+    [ -z "${YANDEX_METRIKA_TOKEN:-}${YANDEX_OAUTH_TOKEN:-}" ] || return 0
+    _lst_file="${YANDEX_OAUTH_FILE:-${HOME:-}/.config/yandex-oauth/.env}"
+    [ -f "$_lst_file" ] || return 0
+    _lst_mode=$(stat -c '%a' "$_lst_file" 2>/dev/null || stat -f '%Lp' "$_lst_file" 2>/dev/null || echo "")
+    case "$_lst_mode" in
+        *[1-7][0-7]|*[0-7][1-7])
+            echo "Ошибка: $_lst_file доступен группе или другим пользователям." >&2
+            echo "Исправьте права: chmod 600 $_lst_file" >&2
+            exit 1
+            ;;
+    esac
+    # shellcheck disable=SC1090
+    . "$_lst_file"
 }
 
 # write_metrika_headers <file> [json]
