@@ -69,6 +69,17 @@ class ProverkaTeksta(unittest.TestCase):
         self.assertEqual(self.urovni("Стаж [уточнить]")[0][0], proverka_teksta.BLOK)
         self.assertEqual(self.urovni("Стаж [уточнить]", rezhim="chernovik"), [])
 
+    def test_povtory_tolko_flag(self):
+        obychnyy = ("Врач осматривает полость рта и назначает снимок. " * 5 + "План лечения обсуждаем до начала работ. " * 5
+                    + "Имплантацию проводит хирург, коронку ставит ортопед. " * 5) * 3
+        self.assertEqual(proverka_teksta.povtory(obychnyy, "Город"), [])
+        chasto = "Имплантация зубов в Городе недорого, имплантация зубов быстро. " * 40
+        naydeno = proverka_teksta.proverit_povtory([(1, chasto)], 'klinika:\n  gorod: "Город"\n')
+        self.assertEqual({n["uroven"] for n in naydeno}, {proverka_teksta.FLAG})
+        self.assertIn("город «Город»", " ".join(n["pravilo"] for n in naydeno))
+        self.assertIn("имплантация", " ".join(n["pravilo"] for n in naydeno))
+        self.assertEqual(proverka_teksta.povtory("имплантация " * 50), [])  # короткий текст не судим
+
     def test_meta(self):
         n = proverka_teksta.proverit_meta("title", "⭐ Брекеты " + "очень " * 15, "tz", ["брекет", "город"])
         pravila = " ".join(x["pravilo"] for x in n)
@@ -199,6 +210,16 @@ class ProverkaTz(Papka):
         self.assertEqual(g["П-1"]["топ-5"][0], proverka_tz.FLAG)
         self.assertEqual(kod, 0)
 
+    def test_direktivy_dlya_google_tozhe_pod_predohranitelem(self):
+        """Запрет цитаты, переадресация и робот обучения ИИ меняют показ сайта так же, как noindex."""
+        shablon = "# ТЗ\n\n## Правка 1 · П-1 · /services/a/\nЧто: %s\nГде: шаблон услуг.\nПризнаки: код 200\n"
+        for chto in ("убрать data-nosnippet у блока цен.", "поставить max-snippet на статьи.",
+                     "постоянная переадресация со старого адреса.", "закрыть сайт для Google-Extended."):
+            _, g = self.zapusk(tz=shablon % chto)
+            self.assertEqual(g["П-1"]["директивы"][0], proverka_tz.NE_PROHODIT, chto)
+        _, g = self.zapusk(tz=shablon % "добавить блок цен ниже первого экрана.")
+        self.assertEqual(g["П-1"]["директивы"][0], proverka_tz.NE_PRIMENIMO)
+
     def test_ni_odnoy_pravki_ne_raspoznano(self):
         """Файл без заголовков «## Правка N» не проверен, а не «всё проходит»."""
         for tz in ("# ТЗ\n\nСделать цены на странице услуги.\n", "# ТЗ\n\n### 1. Цены\nЧто: блок цен.\n"):
@@ -226,30 +247,104 @@ class ProverkaTz(Papka):
 
 
 OTCHET = """# SEO, клиника-пример: разбор 2026-12-14
-Период: 13.11–10.12 (28 дней) против 16.10–12.11.
-Версия скилла 2.0.0, этап: ведение. Цифры: API на машине.
+
+Дата: 14.12.2026
+Период: 13.11.2026–10.12.2026 (28 дней) против 16.10.2026–12.11.2026. Прошлый отчёт: нет.
+Город: Казань
+Откуда цифры: Вебмастер, Метрика, Search Console до 10.12; обход сайта 13.12.
+Путь сайта: этап 5 «Страницы услуг и цены», следующий шаг: образец страницы услуги, держит клиника. Скилл 3.0.0.
+
+## Вывод
+Страницы услуг показывают, но не открывают: в заголовках нет цен. Следующий шаг один: цены на двух страницах.
 
 ## Как поднять позиции
-4 правки в списке, в работу взято 2 (пакет ПК-1), ожидаемый прирост 6–10 кликов в месяц.
+4 правки в списке, 2 можно сейчас, в работу взято 2 (пакет ПК-1), ожидаемый прирост 6–10 кликов в месяц.
 
 | № | Страница | Прогноз, кликов в месяц (сила) |
 |---|---|---|
 | 1 | /a/ | +6–10 (грубо) |
 
-## Главное
-Небрендовые клики 300 → 400, рост за коридором шума. Спрос на группу 1 200 в месяц по Вордстату.
+## Что делаем
+
+| № | Страница | Действие | Почему | Как проверим | Когда судим | Яндекс и Google | Кто |
+|---|---|---|---|---|---|---|---|
+| 1 | /a/ | поставить таблицу цен текстом | люди спрашивают цену, ответа на странице нет | переходы без имени против контрольных страниц | 25.01.2027 | одна правка для обоих | менеджер |
 
 ## Цель клиники
 Цель из профиля.
 
+## Цифры
+Помехи периода: нет.
+
+Небрендовые клики 300 → 400, рост за коридором шума. Спрос на группу 1 200 в месяц по Вордстату.
+
+## Ответы нейросетей
+Не снимали: список вопросов ждёт сотрудника.
+
+## Что нашли
+
+| № | Страница | Что не так | Доказательство |
+|---|---|---|---|
+| 1 | /a/ | цена только картинкой | снимок страницы 13.12 |
+
+## Не делаем и почему
+- llms.txt: рост от него не доказан.
+
 ## Что прочитано
 Вебмастер целиком; Метрика: раздел metrika-poisk не загружен.
+
+## Не проверено
+- Скорость на телефоне: ключа к отчёту нет.
 
 ## Проверки
 Пройдены О-02, О-06, О-07; не применимы О-25.
 
 ## Как улучшить скилл
 Нового для скилла нет, потому что разбор без новых данных.
+"""
+
+
+KLINIKE = """# Сайт в поиске: клиника «Пример», декабрь 2026
+
+Период: 28.11.2026–25.12.2026 (28 дней) против 31.10.2026–27.11.2026. Начали работу: 01.09.2026.
+От вас нужно: врачу проверить два текста до 20.01.2027.
+
+## Коротко
+
+Из поиска на страницы услуг и цен пришли 212 человек, которые искали услугу, а не имя клиники. В прошлый раз их было 148, в начале работы 96. Записались 14 человек, в прошлый раз 9: разница небольшая, судим по следующему месяцу. Главное, что сделали: на пяти страницах появились цены и врачи.
+
+## Цифры
+
+| Что считаем | Когда начали | Прошлый период | Сейчас | Что это значит | Откуда |
+|---|---|---|---|---|---|
+| Люди, которые искали услугу и пришли на страницы услуг и цен, Яндекс | 71 | 110 | 160 | растёт | Вебмастер, 26.12.2026 |
+| То же, Google | 25 | 38 | 52 | в пределах обычного разброса | Search Console, 26.12.2026 |
+| Пришли из поиска и дошли до формы, номера или мессенджера | 11 | 19 | 26 | нажатие на номер ещё не звонок | Метрика, 26.12.2026 |
+| Заявки с сайта, из них ответили в тот же день, из них записались | 10, 7, 6 | 15, 13, 9 | 19, 18, 14 | мало данных, смотрим дальше | клиника, 26.12.2026 |
+| Услуг на первой странице поиска, из скольких; из них в первой тройке | 3 из 14; 0 | 5 из 14; 1 | 6 из 14; 2 | растёт | Вебмастер, 26.12.2026 |
+| Сколько запросов в месяц приходится на эти услуги, из скольких | 930 из 3 000 | 1 200 из 3 000 | 1 470 из 3 000 | растёт | карта запросов, 26.12.2026 |
+
+## Что сделали
+
+- На странице имплантации появились цены и врачи: site.ru/implantaciya.
+- Открыли поиску страницу детского приёма, раньше она была закрыта.
+
+## Что это дало
+
+- Страница имплантации выложена 20.11.2026: пришли 64 человека, в прошлый раз 30. На остальных страницах почти без изменений.
+- Детский приём выложен 15.12.2026, смотрим после 12.01.2027.
+
+## Что дальше
+
+- Лечение каналов: допишем цены по зубам и ответы врача, люди спрашивают об этом чаще всего.
+
+## Что нужно от вас
+
+- Врачу проверить два текста до 20.01.2027.
+
+## Чего пока не знаем
+
+- Звонки с карточки в Картах сюда не входят.
 """
 
 
@@ -262,7 +357,7 @@ class LintOtcheta(Papka):
         self.assertEqual([n for n in self.nahodki(OTCHET) if n[0] == lint_otcheta.NARUSHENIE], [])
 
     def test_narusheniya(self):
-        plohoy = OTCHET.replace("16.10–12.11", "15.10–13.11") \
+        plohoy = OTCHET.replace("16.10.2026–12.11.2026", "15.10.2026–13.11.2026") \
             .replace("6–10 кликов", "40 кликов") \
             .replace("300 → 400, рост за коридором шума", "120 → 150, выросли") \
             .replace("по Вордстату", "") \
@@ -284,7 +379,7 @@ class LintOtcheta(Papka):
         pravila = [n[2] for n in self.nahodki(t) if n[0] == lint_otcheta.NARUSHENIE]
         self.assertIn("нет раздела «Цель клиники»", pravila)
         self.assertTrue(any(p.startswith("нет раздела «Проверки»") for p in pravila))
-        t = OTCHET.replace("Период: 13.11–10.12 (28 дней) против 16.10–12.11.\n", "")
+        t = OTCHET.replace("Период: 13.11.2026–10.12.2026 (28 дней) против 16.10.2026–12.11.2026. Прошлый отчёт: нет.\n", "")
         self.assertTrue(any("Период:" in n[2] for n in self.nahodki(t)))
 
     def test_tablica_prognoz_i_shum(self):
@@ -305,14 +400,89 @@ class LintOtcheta(Papka):
         self.assertTrue(any(x[0] == lint_otcheta.NARUSHENIE and x[1] == "О-07"
                             for x in self.nahodki(tikho, manifest=manifest)))
 
+    @staticmethod
+    def s_pomehami(tekst):
+        """Пример с названными помехами: рядом может лежать настоящий календарь обновлений Google, и он растёт."""
+        koren, imya = Path(__file__).resolve().parents[2], "google-search-console"
+        spiski = [p / "scripts" / "sobytiya.json" for p in [koren.parent / imya] + [q / imya / "skills" / imya for q in list(koren.parents)[:4]]]
+        spisok = next((p for p in spiski if p.is_file()), None)
+        if not spisok:
+            return tekst
+        sob = json.loads(spisok.read_text(encoding="utf-8"))["sobytiya"]
+        daty = ", ".join("%s.%s" % (s["s"][8:10], s["s"][5:7]) for s in sob)
+        return tekst.replace("Помехи периода: нет.", "Помехи периода: события %s." % daty)
+
     def test_cli(self):
         put = self.seo / "razbory" / "2026-12-14" / "otchet.md"
-        put.write_text(OTCHET, encoding="utf-8")
+        put.write_text(self.s_pomehami(OTCHET), encoding="utf-8")
         kod, vyvod = tiho(lint_otcheta.main, [str(put), "--bez-sverki"])
         self.assertEqual(kod, 0, vyvod)
         put.write_text(OTCHET.replace("6–10 кликов", "40 кликов"), encoding="utf-8")
         kod, vyvod = tiho(lint_otcheta.main, [str(put), "--bez-sverki"])
         self.assertEqual(kod, 3, vyvod)
+
+    def test_odna_komanda_dve_proverki(self):
+        """Ошибку в части Google и ответов нейросетей ловит та же команда."""
+        put = self.seo / "razbory" / "2026-12-14" / "otchet.md"
+        put.write_text(self.s_pomehami(OTCHET).replace("Не снимали: список вопросов ждёт сотрудника.", "Клиники нет нигде, 0 %."),
+                       encoding="utf-8")
+        kod, vyvod = tiho(lint_otcheta.main, [str(put), "--bez-sverki"])
+        self.assertEqual(kod, 3, vyvod)
+        self.assertIn("П-06", vyvod)
+        self.assertNotIn("[стоп] П-02", vyvod)
+        kod, vyvod = tiho(lint_otcheta.main, [str(put), "--bez-sverki", "--bez-struktury"])
+        self.assertEqual(kod, 0, vyvod)
+
+    def test_korotkiy_otvet(self):
+        put = self.seo / "razbory" / "2026-12-14" / "korotko.md"
+        put.write_text("Мы на пятом этапе. Переходов на услуги 400 против 300 месяцем раньше.\n", encoding="utf-8")
+        self.assertEqual(tiho(lint_otcheta.main, [str(put), "--korotko"])[0], 0)
+        put.write_text("Гарантируем первое место через неделю.\n", encoding="utf-8")
+        kod, vyvod = tiho(lint_otcheta.main, [str(put), "--korotko"])
+        self.assertEqual(kod, 3, vyvod)
+        self.assertIn("П-07", vyvod)
+
+    def otchet_klinike(self, tekst):
+        put = self.seo / "otchety" / "2026-12-28.md"
+        put.parent.mkdir(parents=True, exist_ok=True)
+        put.write_text(tekst, encoding="utf-8")
+        return tiho(lint_otcheta.main, [str(put), "--klinike"])
+
+    def test_otchet_klinike_prohodit(self):
+        kod, vyvod = self.otchet_klinike(KLINIKE)
+        self.assertEqual(kod, 0, vyvod)
+
+    def test_otchet_klinike_ostanavlivaet(self):
+        """Нет начала работы, раздела, есть прогноз, соседи и внутренние слова: отчёт клинике не уходит."""
+        for bylo, stalo, zhdem in (
+                ("| Когда начали |", "| Было |", "Когда начали"),
+                ("## Чего пока не знаем", "## Разное", "Чего пока не знаем"),
+                ("Главное, что сделали:", "Ожидаем прирост 40–60 кликов.", "прогноз"),
+                ("Главное, что сделали:", "У конкурентов хуже.", "соседей"),
+                ("Главное, что сделали:", "Скилл прошёл гейты.", "внутреннее слово"),
+                ("| Пришли из поиска и дошли до формы, номера или мессенджера | 11 | 19 | 26 | нажатие на номер ещё не звонок |",
+                 "| Звонки из поиска | 11 | 19 | 26 | растёт |", "а не звонок"),
+                (" против 31.10.2026–27.11.2026", "", "Период")):
+            kod, vyvod = self.otchet_klinike(KLINIKE.replace(bylo, stalo))
+            self.assertEqual(kod, 3, stalo)
+            self.assertIn(zhdem, vyvod)
+
+    def test_blank_kliniki_soderzhit_razdely(self):
+        blank = (Path(lint_otcheta.__file__).resolve().parents[1] / "shablony" / "otchet-klinike.md").read_text(encoding="utf-8")
+        for r in lint_otcheta.RAZDELY_KLINIKE:
+            self.assertIn("\n## %s\n" % r, blank)
+
+    def test_vyvod_pered_spiskom_pravok(self):
+        """«Вывод» перед «Как поднять позиции» законен, любой другой раздел нет."""
+        self.assertFalse([n for n in self.nahodki(OTCHET) if "не сразу после" in n[2]])
+        t = OTCHET.replace("## Вывод", "## Погода")
+        self.assertTrue([n for n in self.nahodki(t) if "не сразу после" in n[2]])
+
+    def test_shablon_soderzhit_vse_razdely(self):
+        shablon = (Path(lint_otcheta.__file__).resolve().parents[1] / "shablony" / "otchet.md").read_text(encoding="utf-8")
+        for r in ("Вывод", "Как поднять позиции", "Что делаем", "Цель клиники", "Цифры", "Ответы нейросетей", "Что нашли",
+                  "Не делаем и почему", "Что прочитано", "Не проверено", "Проверки", "Как улучшить скилл"):
+            self.assertIn("\n## %s\n" % r, shablon)
 
 
 def html_alice(doli, nachalo=date(2026, 9, 21), alert=None):

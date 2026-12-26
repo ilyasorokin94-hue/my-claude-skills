@@ -20,7 +20,7 @@
    переписывать существующий текст; можно добавить блок ниже первого
    экрана, обновить факты («Тип и срок: факты») и чинить (ремонт).
 7. Технические директивы (robots.txt, noindex, X-Robots-Tag, canonical,
-   Clean-param, редиректы): только с полями «Справка», «Прогон» и
+   Clean-param, nosnippet, переадресация): только с полями «Справка», «Прогон» и
    «Отметка человека» с датой (предохранитель директив, компас 3).
 8. Текст «Должно стать»: proverka_teksta.py (закон, числа против фактов,
    плейсхолдеры); «блок» оттуда не проходит.
@@ -51,7 +51,7 @@ from lib import zamer  # noqa: E402
 
 PROHODIT, NE_PROHODIT, FLAG, NE_PRIMENIMO = "проходит", "не проходит", "флаг", "не применимо"
 DIREKTIVY = re.compile(r"robots\.txt|\bnoindex\b|\bnofollow\b|x-robots-tag|\bcanonical\b|clean-param|\bdisallow\b|"
-                       r"редирект|\b30[12]\b|meta\s+robots|склейк", re.I)
+                       r"редирект|переадрес|\b30[12]\b|meta\s+robots|склейк|nosnippet|max-snippet|google-extended", re.I)
 POLYA_DIREKTIV = ("Что", "Где", "Должно стать", "Блок по библиотеке")
 SMENA_ZAGOLOVKA = re.compile(r"\btitle\b|заголов\w*\s+(?:страниц|в\s+поиск|окна)|\bh1\b|адрес\s+страниц|\burl\b|"
                              r"редирект|переезд|смен\w*\s+адрес", re.I)

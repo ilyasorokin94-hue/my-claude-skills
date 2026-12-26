@@ -15,11 +15,16 @@
   «Итог»): их забирает запрос «собери уроки»;
 - красное или инцидент в последнем снимке монитора;
 - путь сайта (seo/put.tsv, скрипт put_sayta.py): у шага прошёл срок или файл
-  пути не читается.
+  пути не читается;
+- домен или хостинг, у которых по профилю кончается оплата: сайт исчезнет
+  целиком, поэтому это дело, а не сведение.
 Сведениями, не делами: сколько дней прошло с последнего разбора, снимка сайта
 и отметки на пути, этап и следующий шаг, сколько правок проект вносит за
-2 недели (медиана по журналу за 6 недель). Что сайт давно не открывали, не
-ошибка: так решено. Пометка «ждёт проекта» стоит, когда дело за выкладкой.
+2 недели (медиана по журналу за 6 недель), что подошло по сроку (отчёт
+клинике, пересмотр плана, ответы нейросетей и другое из таблицы «Что подошло
+по сроку» в put/README.md; только то, что уже делали хотя бы раз). Что сайт
+давно не открывали, не ошибка: так решено. Пометка «ждёт проекта» стоит,
+когда дело за выкладкой.
 
 Код возврата: 3 есть что сделать, 0 ничего не накопилось, 2 ошибка вызова.
 Сам сторож ничего не отправляет и ничего не меняет.
@@ -44,8 +49,22 @@ from lib import tablicy  # noqa: E402
 DOPUSK_ZAMERA = 3       # кабинеты догружают последние дни: замер снимаем не раньше срока и 3 дней
 VYKLADKA_DNEY = 14      # правка в ТЗ дольше 14 дней: дело за выкладкой
 OKNO_VNEDRENIYA = 14    # сколько правок проект вносит за столько дней
+OPLATA_DNEY = 30        # домен или хостинг: за столько дней до конца оплаты это уже дело
+POVTOR = (              # что повторяем, через сколько дней, какими словами просят
+    ("отчёт клинике", 30, "отчёт клинике"),
+    ("ответы нейросетей", 90, "замер ответов нейросетей"),
+    ("ревизия статей", 90, "темы статей"),
+    ("доля спроса", 90, "пересмотри план"),
+    ("сверка закона", 90, "пересмотри план"),
+    ("цифры спроса", 180, "пересмотри план"),
+    ("пересмотр плана", 90, "пересмотри план"),
+)
 DATA_RU = re.compile(r"\b(\d{1,2})\.(\d{1,2})\.(\d{4})\b")
 PAPKA_RAZBORA = re.compile(r"^(\d{4}-\d{2}-\d{2})")
+PAPKA_MESYACA = re.compile(r"^(\d{4}-\d{2})$")
+ITOG_KVARTALA = re.compile(r"^#+\s*Итог квартала", re.M)
+ZAKON_SVEREN = re.compile(r"Закон сверен[^:\n]*:\s*(\d{4}-\d{2}-\d{2})")
+OPLACHEN = re.compile(r"^\s*-\s*(Домен|Хостинг)[^:\n]*:.*?оплачен[^:\n]*:(.*)$", re.M)
 UROK = re.compile(r"^###\s+(У-(\d{2})(\d{2})[-\w]*)\s*:?\s*(.*)$")
 
 
@@ -85,6 +104,101 @@ def poslednij_razbor(seo):
                 if d:
                     daty.append(d)
     return max(daty) if daty else None
+
+
+def _pozdnyaya(daty):
+    daty = [d for d in daty if d]
+    return max(daty) if daty else None
+
+
+def _iz_imen(papka, vid):
+    """Самая поздняя дата ГГГГ-ММ-ДД в именах файлов папки."""
+    papka = Path(papka)
+    return _pozdnyaya(tablicy.data_iz(f.stem) for f in papka.glob(vid)) if papka.is_dir() else None
+
+
+def _iz_tablicy(put, *stolbcy):
+    """Самая поздняя дата строки, где заполнен хоть один из столбцов. Без столбцов: любая строка."""
+    if not Path(put).is_file():
+        return None
+    _, ryady = tablicy.prochitat(put)
+    daty = []
+    for r in ryady:
+        r = {(k or "").strip().lower(): (v or "").strip() for k, v in r.items() if isinstance(v, str)}
+        if not stolbcy or any(r.get(s) for s in stolbcy):
+            daty.append(tablicy.data_iz(r.get("data") or r.get("дата") or ""))
+    return _pozdnyaya(daty)
+
+
+def daty_povtora(seo):
+    """Когда в последний раз делали то, что повторяется -> {дело: дата или None}."""
+    seo = Path(seo)
+    profil = seo / "profil.md"
+    tekst_profilya = profil.read_text(encoding="utf-8", errors="replace") if profil.is_file() else ""
+    zakon = [tablicy.data_iz(d) for d in ZAKON_SVEREN.findall(tekst_profilya)]
+    razbory, peresmotry = [], []
+    if (seo / "razbory").is_dir():
+        for f in (seo / "razbory").iterdir():
+            d = tablicy.data_iz(f.name) if f.is_dir() and PAPKA_RAZBORA.match(f.name) else None
+            if d:
+                razbory.append(d)
+                otchet = f / "otchet.md"
+                if otchet.is_file() and ITOG_KVARTALA.search(otchet.read_text(encoding="utf-8", errors="replace")):
+                    peresmotry.append(d)
+    yadra = []
+    if (seo / "dannye").is_dir():
+        yadra = [tablicy.data_iz(f.name + "-01") for f in (seo / "dannye").iterdir()
+                 if PAPKA_MESYACA.match(f.name) and (f / "yadro.tsv").is_file()]
+    return {
+        "отчёт клинике": _iz_imen(seo / "otchety", "*.md"),
+        "ответы нейросетей": _iz_imen(seo / "google" / "snimki-otvetov", "*.tsv"),
+        "ревизия статей": _iz_tablicy(seo / "stati.tsv"),
+        "доля спроса": _iz_tablicy(seo / "snimki.csv", "ya_dolya_10", "g_dolya_10"),
+        "сверка закона": _pozdnyaya(zakon),
+        "цифры спроса": _pozdnyaya(yadra),
+        # пересмотра ещё не было: срок идёт от первого разбора
+        "пересмотр плана": _pozdnyaya(peresmotry) or (min(razbory) if razbory else None),
+    }
+
+
+def podoshlo(seo, segodnya):
+    """Что подошло по сроку -> [{delo, data, dney, prosyat}], самое давнее первым. Не делали ни разу: молчим."""
+    daty = daty_povtora(seo)
+    rez = [{"delo": delo, "data": daty[delo].isoformat(), "dney": (segodnya - daty[delo]).days, "prosyat": slova}
+           for delo, srok, slova in POVTOR if daty.get(delo) and (segodnya - daty[delo]).days >= srok]
+    return sorted(rez, key=lambda r: -r["dney"])
+
+
+def _vse_daty(tekst):
+    """Все даты строки: ГГГГ-ММ-ДД и ДД.ММ.ГГГГ."""
+    troyki = [(g, m, d) for g, m, d in tablicy.DATA_ISO.findall(tekst)]
+    troyki += [(g, m, d) for d, m, g in DATA_RU.findall(tekst)]
+    daty = []
+    for g, m, d in troyki:
+        try:
+            daty.append(date(int(g), int(m), int(d)))
+        except ValueError:
+            pass
+    return daty
+
+
+def oplata(seo, segodnya):
+    """Конец оплаты домена и хостинга по профилю -> дела. Даты нет или она далеко: пусто."""
+    profil = Path(seo) / "profil.md"
+    if not profil.is_file():
+        return []
+    dela = []
+    for chto, hvost in OPLACHEN.findall(profil.read_text(encoding="utf-8", errors="replace")):
+        d = _pozdnyaya(_vse_daty(hvost))
+        if not d or (d - segodnya).days > OPLATA_DNEY:
+            continue
+        ostalos = (d - segodnya).days
+        dela.append({"vid": "оплата", "dney": -ostalos if ostalos < 0 else None, "derzhit": "клиника",
+                     "tekst": "%s: оплачен до %s, %s" % (
+                         chto.lower(), d.isoformat(),
+                         "осталось %d дн.: напомнить клинике" % ostalos if ostalos >= 0
+                         else "срок прошёл %d дн. назад: узнать новую дату и записать в профиль" % -ostalos)})
+    return dela
 
 
 def data_uroka(dd, mm, tekst, segodnya):
@@ -281,6 +395,7 @@ def proverit_kliniku(klinika, segodnya):
     if trevoga:
         dela.append({"vid": "красное", "dney": (segodnya - d_mon).days, "derzhit": "агент",
                      "tekst": "в снимке сайта %s красное или инцидент: %s" % (d_mon.isoformat(), put_mon.with_suffix(".json"))})
+    dela += oplata(seo, segodnya)
     dela_zhurnala, sved_zhurnala = pravki_zhurnala(seo, segodnya)
     dela += dela_zhurnala
     otkrytye = uroki(seo, segodnya)
@@ -303,6 +418,10 @@ def proverit_kliniku(klinika, segodnya):
     sv.append("снимок сайта от %s, %d дн. назад" % (d_mon.isoformat(), (segodnya - d_mon).days)
               if d_mon else "снимка сайта ещё нет: запусти monitor_vnedreniya.py")
     sv += sved_zhurnala
+    rez["podoshlo"] = podoshlo(seo, segodnya) if not pauza else []
+    if rez["podoshlo"]:
+        sv.append("подошло по сроку: " + ", ".join(
+            "%s (%d дн. назад, запрос «%s»)" % (x["delo"], x["dney"], x["prosyat"]) for x in rez["podoshlo"]))
     rez["zhdyot_proekta"] = any(x["derzhit"] == "проект" for x in dela)
     return rez
 

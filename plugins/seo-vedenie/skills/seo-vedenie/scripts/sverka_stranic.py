@@ -7,15 +7,17 @@ robots.txt для Яндекса, YandexAdditional и Google, число сло�
 без зависимостей и без выполнения скриптов страницы.
 
 Ещё по каждой странице: сколько разных внутренних адресов в ссылках, сколько
-раз в тексте встречается цена (число с ₽ или «руб») и сколько форм.
+раз в тексте встречается цена (число с ₽ или «руб»), сколько форм и какие
+подзаголовки (h2 и h3 без меню и подвала).
 
 Сравнение с прошлым снимком (--sravnit) делит изменения на дрейф:
 - красное: появился noindex, Disallow в robots.txt, сменился canonical или
   редирект, страница перестала отвечать 200, пропал H1, пропали цены или
   форма;
 - жёлтое: изменились title, H1, description, robots.txt; слов в тексте
-  больше или меньше чем на 50 %, внутренних ссылок на 25 %; адрес пропал из
-  списка;
+  больше или меньше чем на 50 %, внутренних ссылок на 25 %; пропала треть
+  подзаголовков (от трёх): страницу переделали и потеряли темы; адрес пропал
+  из списка;
 - сведения: новый адрес, поломка исправилась.
 Таблицы прошлых версий без новых столбцов читаются: чего в них нет, то не
 сравнивается.
@@ -53,7 +55,7 @@ POLYA = [
     "description", "description_dlina", "h1_shtuk", "h1", "canonical",
     "robots", "slov", "zamechaniya",
     "itog_kod", "robots_txt_yandex", "robots_txt_yandexadditional", "robots_txt_google",
-    "ssylok", "ceny", "formy",
+    "ssylok", "ceny", "formy", "podzagolovki",
 ]
 ROBOTS_POLYA = {"Яндекс": "robots_txt_yandex", "YandexAdditional": "robots_txt_yandexadditional",
                 "Google": "robots_txt_google"}
@@ -62,6 +64,10 @@ TITLE_MAX = 70
 DESCRIPTION_MAX = 160
 DREJF_SLOV = 0.50    # слов в тексте больше или меньше на 50%: жёлтое
 DREJF_SSYLOK = 0.25  # внутренних ссылок больше или меньше на 25%: жёлтое
+# Пропали от трёх подзаголовков и от 30% прежних: переделали страницу и потеряли темы. Жёлтое.
+DREJF_PODZAGOLOVKOV, DREJF_PODZAGOLOVKOV_OT = 0.30, 3
+PODZAGOLOVKOV_MAX = 100
+MEZHDU = " | "       # разделитель подзаголовков в ячейке таблицы
 CENA = re.compile(r"\d[\d\s\u00a0]*(?:[.,]\d+)?\s*(?:₽|руб\b|руб\.|р\.)", re.I)
 
 
@@ -81,6 +87,7 @@ class Stranica(HTMLParser):
         self.robots = ""
         self.canonical = ""
         self.h1 = []
+        self.podzagolovki = []
         self.slov = 0
         self.ssylki = []
         self.ssylki_teksta = []
@@ -89,6 +96,7 @@ class Stranica(HTMLParser):
         self.tekst = []
         self._v_title = False
         self._v_h1 = False
+        self._v_podzagolovke = False
         self._propusk = 0
         self._v_body = False
 
@@ -104,6 +112,11 @@ class Stranica(HTMLParser):
         elif tag == "h1":
             self._v_h1 = True
             self.h1.append("")
+        elif tag in ("h2", "h3"):
+            # По тегам, а не по классам: заголовок раздела часто лежит в <div class="section-header">.
+            if not any(x[0] in ("nav", "footer", "aside") for x in self._stek):
+                self._v_podzagolovke = True
+                self.podzagolovki.append("")
         elif tag == "body":
             self._v_body = True
         elif tag == "a" and a.get("href"):
@@ -135,6 +148,8 @@ class Stranica(HTMLParser):
             self._v_title = False
         elif tag == "h1":
             self._v_h1 = False
+        elif tag in ("h2", "h3"):
+            self._v_podzagolovke = False
 
     def handle_data(self, data):
         if self._propusk:
@@ -143,6 +158,8 @@ class Stranica(HTMLParser):
             self.title += data
         if self._v_h1 and self.h1:
             self.h1[-1] += data
+        if self._v_podzagolovke:
+            self.podzagolovki[-1] += data
         if self._v_body:
             self.slov += len(re.findall(r"\w+", data))
             self.tekst.append(data)
@@ -163,6 +180,7 @@ def razobrat_html(html):
     h1 = [szhat(x) for x in p.h1]
     title = szhat(p.title)
     tekst = szhat(" ".join(p.tekst))
+    podzagolovki = [szhat(x).replace("|", "/") for x in p.podzagolovki]
     return {
         "title": title,
         "title_dlina": len(title),
@@ -175,6 +193,7 @@ def razobrat_html(html):
         "slov": p.slov,
         "ceny": len(CENA.findall(tekst)),
         "formy": p.formy,
+        "podzagolovki": MEZHDU.join(list(dict.fromkeys(x for x in podzagolovki if x))[:PODZAGOLOVKOV_MAX]),
         "_tekst": tekst,      # для признаков приёмки (monitor_vnedreniya.py), в таблицу не идёт
         "_ssylki": p.ssylki,  # сырые href, в таблицу не идёт
         "_ssylki_teksta": p.ssylki_teksta,
@@ -459,6 +478,13 @@ def _canonical(s):
     return bez_slesha(normalizovat(urllib.parse.urljoin(s.get("itog_url") or s.get("url") or "", c)))
 
 
+def propavshie_podzagolovki(st, s):
+    """Подзаголовки прошлой сверки, которых на странице больше нет -> (пропавшие, сколько было)."""
+    bylo = [x for x in str(st.get("podzagolovki") or "").split(MEZHDU) if x]
+    stalo = {x.lower() for x in str(s.get("podzagolovki") or "").split(MEZHDU)}
+    return [x for x in bylo if x.lower() not in stalo], len(bylo)
+
+
 def drejf(novye, starye):
     """Дрейф между двумя сверками: список {uroven, url, pole, bylo, stalo}."""
     izm = []
@@ -522,6 +548,9 @@ def drejf(novye, starye):
             bylo, stalo = _chislo(st.get(pole)), _chislo(s.get(pole))
             if bylo and stalo == 0:
                 dob(KRASNOE, url, imya, "%g" % bylo, "0")
+        propali, bylo = propavshie_podzagolovki(st, s)
+        if len(propali) >= max(DREJF_PODZAGOLOVKOV_OT, DREJF_PODZAGOLOVKOV * bylo):
+            dob(ZHELTOE, url, "пропали подзаголовки, %d из %d" % (len(propali), bylo), "; ".join(propali)[:300])
     poryadok = {KRASNOE: 0, ZHELTOE: 1, SVEDENIYA: 2}
     izm.sort(key=lambda x: (poryadok[x["uroven"]], x["url"]))
     return izm

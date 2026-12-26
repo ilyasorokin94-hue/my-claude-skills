@@ -22,10 +22,10 @@
 (|z| ≥ 2) считаем сигналом, внутри него «не отличить от шума».
 
 Из командной строки (разбор может звать без своего кода):
-  python scripts/lib/zamer.py shum 25 35
-  python scripts/lib/zamer.py sud --paket-kliki 60 95 --kontrol-kliki 300 310 --kontrol-stranic 4
-  python scripts/lib/zamer.py sroki --robot 2026-12-05 --tip "ссылки" --vylozheno 2026-12-01
-  python scripts/lib/zamer.py okna --robot 2026-12-05 --vylozheno 2026-12-01
+  python3 scripts/lib/zamer.py shum 25 35
+  python3 scripts/lib/zamer.py sud --paket-kliki 60 95 --kontrol-kliki 300 310 --kontrol-stranic 4
+  python3 scripts/lib/zamer.py sroki --robot 2026-12-05 --tip "ссылки" --vylozheno 2026-12-01
+  python3 scripts/lib/zamer.py okna --robot 2026-12-05 --vylozheno 2026-12-01
 Ключ --json печатает результат для других скриптов.
 """
 import argparse

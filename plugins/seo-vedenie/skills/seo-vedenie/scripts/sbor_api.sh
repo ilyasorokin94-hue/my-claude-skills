@@ -5,6 +5,12 @@
 #        --out <папка seo/dannye/ГГГГ-ММ/api-ДД базы клиники> \
 #        [--goals 'id,id'] [--gsc-site <домен>] [--region <id Вордстата>] \
 #        [--phrases 'фраза1;фраза2'] [--date2 ГГГГ-ММ-ДД] [--arhiv <папка архива> | --arhiv net]
+#        [--reklama]
+#
+# --reklama: у клиники в Директе включены «динамические места». Запросы и страницы
+# Вебмастера тогда снимаются без купленных кликов, но с бесплатными, которые ушли на эти
+# места. Без ключа берётся только обычная выдача: у такой клиники она покажет падение,
+# которого нет. День смены запиши в журнал: дни до и после между собой не сравниваем.
 #
 # Нужны токены API-скиллов в окружении (YANDEX_WEBMASTER_TOKEN, YANDEX_METRIKA_TOKEN,
 # YANDEX_AI_API_KEY, GSC_SERVICE_ACCOUNT_FILE или _JSON). Ключи не выводятся.
@@ -22,6 +28,7 @@ set -u
 S="${S:-$HOME/.claude/skills}"
 SKR="$(cd "$(dirname "$0")" && pwd)"
 HOST="" COUNTER="" BRAND="" OUT="" GOALS="" GSC="" REGION="" PHRASES="" DATE2="" ARHIV=""
+MESTA="${MESTA:-WEB_LOCATION}"
 while [ $# -gt 0 ]; do
     case "$1" in
         --host) HOST="$2"; shift 2 ;;
@@ -34,6 +41,7 @@ while [ $# -gt 0 ]; do
         --phrases) PHRASES="$2"; shift 2 ;;
         --date2) DATE2="$2"; shift 2 ;;
         --arhiv) ARHIV="$2"; shift 2 ;;
+        --reklama) MESTA="ALL_LOCATIONS_ORGANIC"; shift ;;
         *) echo "неизвестный параметр: $1" >&2; exit 2 ;;
     esac
 done
@@ -135,17 +143,17 @@ if [ -n "${YANDEX_WEBMASTER_TOKEN:-}" ]; then
       zapis yandex-zaprosy-po-dnyam "Вебмастер API: queries_history.sh" yandex-vse-zaprosy-po-dnyam.tsv "$H1" "$D2" --host-status "$HS"
 
       shag yandex-zaprosy-14dn "Вебмастер: запросы за 14 дней (суммы)" t5 \
-          bash scripts/query_analytics.sh --host "$HOST" --text-indicator QUERY --limit 500 --no-cache
+          bash scripts/query_analytics.sh --host "$HOST" --text-indicator QUERY --search-location "$MESTA" --limit 500 --no-cache
       vzyat yandex-zaprosy-14dn "cache/host_*${HOST}*/queries/analytics_*.tsv" yandex-zaprosy-14dn.tsv
       zapis yandex-zaprosy-14dn "Вебмастер API: query_analytics.sh, запросы" yandex-zaprosy-14dn.tsv "" "" \
-          --period-tekst "последние 14 дней кабинета на $SNYATO, суммы" --host-status "$HS"
+          --period-tekst "последние 14 дней кабинета на $SNYATO, суммы, места $MESTA" --host-status "$HS"
       po_dnyam yandex-zaprosy-14dn yandex-frazy-po-dnyam yandex-frazy-po-dnyam.tsv "каждый запрос"
 
       shag yandex-stranicy-14dn "Вебмастер: страницы за 14 дней (суммы)" t5 \
-          bash scripts/query_analytics.sh --host "$HOST" --text-indicator URL --limit 500 --no-cache
+          bash scripts/query_analytics.sh --host "$HOST" --text-indicator URL --search-location "$MESTA" --limit 500 --no-cache
       vzyat yandex-stranicy-14dn "cache/host_*${HOST}*/queries/analytics_*.tsv" yandex-stranicy-14dn.tsv
       zapis yandex-stranicy-14dn "Вебмастер API: query_analytics.sh, страницы" yandex-stranicy-14dn.tsv "" "" \
-          --period-tekst "последние 14 дней кабинета на $SNYATO, суммы" --host-status "$HS"
+          --period-tekst "последние 14 дней кабинета на $SNYATO, суммы, места $MESTA" --host-status "$HS"
       po_dnyam yandex-stranicy-14dn yandex-stranicy-po-dnyam yandex-stranicy-po-dnyam.tsv "каждая страница"
 
       shag yandex-v-poiske "Вебмастер: страницы в поиске" t6 bash scripts/insearch.sh --host "$HOST" --action history --date-from "$P1"

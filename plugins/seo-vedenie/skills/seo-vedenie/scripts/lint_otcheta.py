@@ -1,5 +1,9 @@
 #!/usr/bin/env python3
-"""Линтер отчёта разбора: цифры с источником и периодом, без роста внутри шума и обещаний.
+"""Проверка отчёта разбора: одна команда на Яндекс, Google и ответы нейросетей.
+
+Сначала смотрит сам отчёт: цифры с источником и периодом, нет роста внутри шума
+и обещаний. Потом сама запускает google/scripts/proverka_otcheta.py: дата, город,
+сбои и обновления Google, ответы нейросетей, таблица работ, непроверенное.
 
 Формальная проверка отчёта (shablony/otchet.md) перед выдачей, по каталогу
 spravochnik/oshibki-modeli.md. Находка: «нарушение» (отчёт не уходит) или
@@ -25,15 +29,18 @@ spravochnik/oshibki-modeli.md. Находка: «нарушение» (отчё�
 процент без базы (О-32), сдвиг в таблице без оценки «шум или сигнал»,
 раздел manifest.json не «ок» не назван по имени.
 
-Код возврата 3, если есть нарушения.
+Код возврата 3, если нарушение нашла хотя бы одна из двух проверок.
 
 Примеры:
   python lint_otcheta.py <база>/seo/razbory/2026-12-14/otchet.md
   python lint_otcheta.py otchet.md --dannye <база>/seo/dannye/2026-12 --manifest <база>/seo/dannye/2026-12/api-14/manifest.json
+  python lint_otcheta.py <база>/seo/razbory/2026-12-14/korotko.md --korotko
+  python lint_otcheta.py <база>/seo/otchety/2026-12-28.md --klinike
 """
 import argparse
 import json
 import re
+import subprocess
 import sys
 from datetime import date
 from pathlib import Path
@@ -79,12 +86,21 @@ PERIOD = re.compile(r"(?<![\d.])(\d{1,2})\.(\d{1,2})(?:\.(\d{2,4}))?\s*(?:–|-|
                     r"|(\d{4})-(\d{2})-(\d{2})\s*(?:–|\u2014|\.\.|\s-\s)\s*(\d{4})-(\d{2})-(\d{2})")
 DNEY = re.compile(r"\((\d+)\s*(?:дн|дней|день)")
 OBYAZATELNYE = (
-    ("Как поднять позиции", r"как\s+поднять\s+позиции", "первым разделом"),
+    ("Как поднять позиции", r"как\s+поднять\s+позиции", "сразу после «Вывода»"),
     ("Цель клиники", r"цель\s+клиники", ""),
     ("Что прочитано", r"что\s+прочитано|статус\s+данных", "О-07"),
     ("Проверки", r"^проверки\b", "О-N по каталогу"),
     ("Как улучшить скилл", r"как\s+улучшить\s+скилл", "последним разделом"),
 )
+RAZDELY_KLINIKE = ("Коротко", "Цифры", "Что сделали", "Что это дало", "Что дальше", "Что нужно от вас", "Чего пока не знаем")
+NACHALO = re.compile(r"когда\s+начали|точк\w*\s+отсч[её]та|в\s+начале\s+работы|начали\s+работу", re.I)
+VNUTRENNEE = re.compile(r"\bскилл\w*|\bгейт\w*|\bлинтер\w*|\bпакет\w*\s+(?:правок|№)|\bТЗ\b|\bO-\d\d|\bО-\d\d", re.I)
+SOSEDI = re.compile(r"конкурент\w*|соперник\w*|соседн\w+\s+клиник\w*|лидер\w*\s+выдач\w*", re.I)
+TERMINY = re.compile(r"\bCTR\b|сниппет\w*|индексац\w*|каннибал\w*|кластер\w*|семантич\w*|canonical|редирект\w*|robots|органическ\w*|"
+                     r"небренд\w*|\bLCP\b|\bИКС\b|ссылочн\w*|конверси\w*|средн\w+\s+позици\w*", re.I)
+ZVONOK = re.compile(r"звон(?:ок|к|ил)", re.I)
+NAZHATIE = re.compile(r"нажа|нажим|подменн|коллтрек|отслеживани\w*\s+звонк", re.I)
+DLINA_KLINIKE = 3500
 RASSHIRENIYA = (".tsv", ".csv", ".json", ".md", ".txt")
 MAKS_FAYL = 20 * 1024 * 1024
 
@@ -228,7 +244,7 @@ def proverit(tekst, put="otchet.md", dannye=None, manifest=None, struktura=True)
         shapka = "\n".join(stroki[:8])
         if not re.search(r"^Период:", shapka, re.M):
             nah.append(_n(NARUSHENIE, "нет строки «Период:» в шапке: у цифр отчёта нет периода", "О-32", 1, stroki[0] if stroki else ""))
-        if not re.search(r"Цифры:|Источник", shapka):
+        if not re.search(r"[Цц]ифры:|Источник", shapka):
             nah.append(_n(FLAG, "в шапке не сказано, откуда цифры («Цифры: сбор из облака от … / API / Chrome»)", "О-02", 1,
                           stroki[0] if stroki else ""))
         for imya, shablon, primechanie in OBYAZATELNYE:
@@ -237,8 +253,9 @@ def proverit(tekst, put="otchet.md", dannye=None, manifest=None, struktura=True)
                 nah.append(_n(NARUSHENIE, "нет раздела «%s»%s" % (imya, " (%s)" % primechanie if primechanie else ""),
                               "О-07" if "прочитано" in imya else "", 1, ""))
                 continue
-            if imya == "Как поднять позиции" and zagolovki and nayden[0][0] != zagolovki[0][0]:
-                nah.append(_n(FLAG, "«Как поднять позиции» не первым разделом", "", nayden[0][0], nayden[0][1]))
+            pervye = [i for i, z in zagolovki if not re.match(r"вывод\b", z, re.I)][:1]
+            if imya == "Как поднять позиции" and [nayden[0][0]] != pervye:
+                nah.append(_n(FLAG, "«Как поднять позиции» не сразу после «Вывода»", "", nayden[0][0], nayden[0][1]))
             if imya == "Как улучшить скилл" and zagolovki and nayden[-1][0] != zagolovki[-1][0]:
                 nah.append(_n(FLAG, "«Как улучшить скилл» не последним разделом", "", nayden[0][0], nayden[0][1]))
             if imya == "Проверки":
@@ -378,6 +395,61 @@ def proverit(tekst, put="otchet.md", dannye=None, manifest=None, struktura=True)
     return nah
 
 
+def proverit_klinike(tekst):
+    """Отчёт клинике: одна страница обычными словами, рост виден против начала работы."""
+    nah = [n for n in proverit(tekst, struktura=False) if n["uroven"] == NARUSHENIE]
+    stroki = tekst.splitlines()
+    zagolovki = [re.sub(r"^#+\s*", "", s).strip().lower() for s in stroki if s.startswith("#")]
+    for r in RAZDELY_KLINIKE:
+        if not any(z.startswith(r.lower()) for z in zagolovki):
+            nah.append(_n(NARUSHENIE, "нет раздела «%s»: сказать нечего, значит, одна честная строка" % r, "О-07", 1, ""))
+    period = next((s for s in stroki if s.lower().startswith("период:")), "")
+    if len(PERIOD.findall(period)) < 2:
+        nah.append(_n(NARUSHENIE, "нет строки «Период: … против …» с датами", "О-06", 1, period))
+    tablica = [s for s in stroki if s.startswith("|")]
+    if tablica and not NACHALO.search(tablica[0]):
+        nah.append(_n(NARUSHENIE, "в таблице нет столбца «Когда начали»: рост виден только против начала работы", "О-32",
+                      stroki.index(tablica[0]) + 1, tablica[0]))
+    if not tablica:
+        nah.append(_n(NARUSHENIE, "нет таблицы цифр", "О-32", 1, ""))
+    for i, s in enumerate(stroki, 1):
+        if VNUTRENNEE.search(s):
+            nah.append(_n(NARUSHENIE, "внутреннее слово «%s»: клиника его не знает" % VNUTRENNEE.search(s).group(0), "О-32", i, s))
+        if s.startswith("|") and ZVONOK.search(s) and re.search(r"Метрик", s) and not NAZHATIE.search(s):
+            nah.append(_n(NARUSHENIE, "Метрика видит нажатие на номер, а не звонок: так и назвать; звонки и записи "
+                                      "называет клиника", "О-32", i, s))
+        if SOSEDI.search(s):
+            nah.append(_n(NARUSHENIE, "оценка соседей: она остаётся в разборе", "О-32", i, s))
+        if PROGNOZ.search(s) and re.search(r"\d", s) and KLIKI_CHISLO.search(s):
+            nah.append(_n(NARUSHENIE, "прогноз в цифрах клинике не пишем", "О-02", i, s))
+        t = TERMINY.search(s)
+        if t and "(" not in s[t.end():t.end() + 3]:
+            nah.append(_n(FLAG, "термин «%s»: заменить обычными словами или объяснить в скобках" % t.group(0), "О-32", i, s))
+    dlina = len(re.sub(r"[|\-\s]+", " ", tekst))
+    if dlina > DLINA_KLINIKE:
+        nah.append(_n(FLAG, "длиннее одной страницы: %d знаков при пределе %d" % (dlina, DLINA_KLINIKE), "О-32", 1, ""))
+    return nah
+
+
+def pechat_nahodok(nah):
+    for n in sorted(nah, key=lambda x: (x["uroven"] != NARUSHENIE, x["stroka"])):
+        print("  [%s] стр. %d%s: %s" % (n["uroven"], n["stroka"], " (%s)" % n["oshibka"] if n["oshibka"] else "", n["pravilo"]))
+        if n["fragment"]:
+            print("      %s" % n["fragment"])
+
+
+def vtoraya_proverka(put, dannye=None, korotko=False):
+    """Проверка части про Google и ответы нейросетей. Отдельным процессом: у папок свои модули lib."""
+    skript = Path(__file__).resolve().parent.parent / "google" / "scripts" / "proverka_otcheta.py"
+    if not skript.exists():
+        return 0, "Проверка части Google не запускалась: нет %s." % skript
+    komanda = [sys.executable, str(skript), str(put)] + (["--korotko"] if korotko else [])
+    if dannye and not korotko:
+        komanda += ["--dannye"] + [str(d) for d in dannye]
+    r = subprocess.run(komanda, capture_output=True, text=True, encoding="utf-8")
+    return r.returncode, (r.stdout + r.stderr).strip()
+
+
 def main(argv=None):
     for potok in (sys.stdout, sys.stderr):
         try:
@@ -391,10 +463,24 @@ def main(argv=None):
     ap.add_argument("--bez-sverki", action="store_true", help="не сверять числа с выгрузками")
     ap.add_argument("--manifest", nargs="+", help="manifest.json выгрузок (по умолчанию все в seo/dannye/ГГГГ-ММ месяца отчёта)")
     ap.add_argument("--bez-struktury", action="store_true", help="не проверять разделы (для записки и других текстов)")
-    ap.add_argument("--json", action="store_true")
+    ap.add_argument("--korotko", action="store_true", help="короткий ответ руководителю: без шапки, разделов и таблиц")
+    ap.add_argument("--klinike", action="store_true", help="отчёт клинике: seo/otchety/ГГГГ-ММ-ДД.md по бланку otchet-klinike.md")
+    ap.add_argument("--json", action="store_true", help="только первая проверка, в JSON")
     a = ap.parse_args(argv)
     put = Path(a.otchet)
+    if a.korotko:
+        kod, vyvod = vtoraya_proverka(put, korotko=True)
+        print(vyvod)
+        return kod
     tekst = put.read_text(encoding="utf-8")
+    if a.klinike:
+        nah = proverit_klinike(tekst)
+        narusheniy = sum(1 for n in nah if n["uroven"] == NARUSHENIE)
+        print("Отчёт клинике %s: нарушений %d, флагов %d." % (put, narusheniy, len(nah) - narusheniy))
+        pechat_nahodok(nah)
+        kod, vyvod = vtoraya_proverka(put, korotko=True)
+        print("\n" + vyvod)
+        return 3 if narusheniy or kod else 0
     segodnya = data_otcheta(put, tekst)
     seo = put.resolve().parent.parent.parent
     mesyacy = [segodnya.strftime("%Y-%m"), date(segodnya.year - (segodnya.month == 1), (segodnya.month - 2) % 12 + 1, 1).strftime("%Y-%m")]
@@ -426,12 +512,13 @@ def main(argv=None):
     else:
         print("Линтер %s: нарушений %d, флагов %d (числа сверены с %d файлами выгрузок, manifest: %d)."
               % (put, narusheniy, len(nah) - narusheniy, faylov, len(m_puti)))
-        for n in sorted(nah, key=lambda x: (x["uroven"] != NARUSHENIE, x["stroka"])):
-            print("  [%s] стр. %d%s: %s" % (n["uroven"], n["stroka"], " (%s)" % n["oshibka"] if n["oshibka"] else "", n["pravilo"]))
-            if n["fragment"]:
-                print("      %s" % n["fragment"])
+        pechat_nahodok(nah)
         if narusheniy:
             print("Отчёт не уходит: поправить нарушения (spravochnik/oshibki-modeli.md).")
+        if not a.bez_struktury:
+            kod, vyvod = vtoraya_proverka(put, puti)
+            print("\n" + vyvod)
+            return 3 if narusheniy or kod else 0
     return 3 if narusheniy else 0
 
 

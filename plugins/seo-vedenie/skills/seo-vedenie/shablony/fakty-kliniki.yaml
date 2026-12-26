@@ -12,6 +12,7 @@
 
 klinika:
   nazvanie: ""             # как пишем на сайте и в title
+  gorod: ""                # город приёма, как в title
   ispolnitel: ""           # полное имя по документам
   inn: ""
   ogrn: ""

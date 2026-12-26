@@ -9,11 +9,13 @@
 Что делает:
 1. Снимает страницы через sverka_stranic.py (код, редиректы, title, H1,
    description, canonical, noindex и X-Robots-Tag, robots.txt, слова,
-   внутренние ссылки, цены, формы) и кладёт снимок дня
-   seo/dannye/monitor/ГГГГ-ММ-ДД.tsv.
+   внутренние ссылки, цены, формы, подзаголовки) и кладёт снимок дня
+   seo/dannye/monitor/ГГГГ-ММ-ДД.tsv. Там же смотрит срок сертификата https:
+   истёк или выдан другому адресу, это красное; осталось мало дней, жёлтое.
 2. Сравнивает с прошлым снимком: дрейф красный (поломка: код, noindex,
    robots.txt, canonical, редирект, пропал H1, цены или форма) и жёлтый
-   (title, description, слова ±50 %, ссылки ±25 % вне ТЗ). Изменение на
+   (title, description, слова ±50 %, ссылки ±25 %, пропала треть
+   подзаголовков, всё вне ТЗ). Изменение на
    странице правки из ТЗ идёт в сведения. Смена title или H1 у страницы
    топ-5, правка контрольной страницы или страницы пакета до даты открытия:
    инцидент (замер под угрозой), руководителю сразу.
@@ -50,6 +52,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import sroki_zamerov  # noqa: E402
 import sverka_stranic  # noqa: E402
 from lib import priznaki as pr  # noqa: E402
+from lib import sertifikat  # noqa: E402
 from lib import tablicy  # noqa: E402
 from lib import tz as tz_lib  # noqa: E402
 from lib import zhurnal  # noqa: E402
@@ -64,7 +67,8 @@ BEZ_ADRESA = "в заголовке правки нет одного адрес�
 
 def _soderzhanie(pole):
     """Поле дрейфа про содержание страницы (а не про поломку)."""
-    return pole in ("title", "H1", "description") or pole.startswith(("слов в тексте", "внутренних ссылок"))
+    return pole in ("title", "H1", "description") or pole.startswith(
+        ("слов в тексте", "внутренних ссылок", "пропали подзаголовки"))
 
 
 def sayt_iz_profilya(seo):
@@ -168,7 +172,9 @@ def znachenie_vylozheno(otmetka, segodnya):
     return "не позже %s (monitor_vnedreniya.py: признаки совпали)" % segodnya.isoformat()
 
 
-def zapusk(a, proverit=sverka_stranic.proverit):
+def zapusk(a, proverit=sverka_stranic.proverit, srok=None):
+    if srok is None and proverit is sverka_stranic.proverit:  # со своей проверкой страниц (тесты) в сеть не ходим
+        srok = sertifikat.srok
     segodnya = tablicy.data_iz(a.segodnya) if a.segodnya else date.today()
     baza = Path(a.baza) if a.baza else None
     seo = baza / "seo" if baza else (Path(a.zhurnal).resolve().parent if a.zhurnal else Path("."))
@@ -220,6 +226,10 @@ def zapusk(a, proverit=sverka_stranic.proverit):
             len(bez_sayta), ", ".join(z["url"] for z in bez_sayta[:5])))
     spisok = [z for z in nablyudaem.values() if re.match(r"^https?://", z["url"], re.I)][:a.max]
 
+    sert = srok(sayt, segodnya) if srok and sayt and spisok else None
+    stroka_serta = "  [%s] %s" % (sert["uroven"], sert["tekst"]) if sert and sert["uroven"] else ""
+    krasnyy_sert = bool(sert and sert["uroven"] == sertifikat.KRASNOE)
+
     robots_kesh = None if a.bez_robots else {}
     stroki, po_klyuchu = [], {}
     for i, z in enumerate(spisok):
@@ -243,6 +253,8 @@ def zapusk(a, proverit=sverka_stranic.proverit):
     if dolya >= SAYT_MOLCHIT:
         print("Сайт с этого компьютера не открывается: без ответа %.0f%% страниц из %d. Снимок не сохранён, журнал не "
               "тронут." % (100 * dolya, len(stroki)))
+        if stroka_serta:
+            print(stroka_serta)
         print("Проверь сайт с другого компьютера или из браузера. Там открывается: сверку сделать там. "
               "Не открывается нигде: это красное, руководителю сразу.")
         return 3
@@ -326,8 +338,8 @@ def zapusk(a, proverit=sverka_stranic.proverit):
         "dolya_bez_otveta": round(dolya, 3), "drejf": schet,
         "vylozheno": vylozheny, "inache": inache, "zhdut": zhdut,
         "bez_priznakov": bez_priznakov, "ne_otkrylis": ne_otkrylis,
-        "zapisano_v_zhurnal": zapisano, "robots_izmenilsya": sorted(izm_robots),
-        "trevoga": bool(schet[KRASNOE] or schet[INCIDENT]),
+        "zapisano_v_zhurnal": zapisano, "robots_izmenilsya": sorted(izm_robots), "sertifikat": sert,
+        "trevoga": bool(schet[KRASNOE] or schet[INCIDENT] or krasnyy_sert),
     }
     with open(put_snimka.with_suffix(".json"), "w", encoding="utf-8") as f:
         json.dump(svodka, f, ensure_ascii=False, indent=1, default=str)
@@ -344,6 +356,8 @@ def zapusk(a, proverit=sverka_stranic.proverit):
                                                  " | " + x["klass"] if x["klass"] else ""))
     for sayt_, (dob, ubr) in izm_robots.items():
         print("  [жёлтое] robots.txt %s изменился: %s" % (sayt_, "; ".join(["+ " + s for s in dob] + ["- " + s for s in ubr])[:200]))
+    if sert:
+        print(stroka_serta or "%s%s." % (sert["tekst"][0].upper(), sert["tekst"][1:]))
     for z in vylozheny:
         print("Выложено: %s %s -> «Выложено: %s»%s" % (z["nomer"], z["stranica"], z["vylozheno"],
                                                        "" if a.zapisat else " (без --zapisat в журнал не записано)"))
@@ -358,7 +372,7 @@ def zapusk(a, proverit=sverka_stranic.proverit):
                                                          " | непонятно: " + "; ".join(z["oshibki"]) if z.get("oshibki") else ""))
     for z in ne_otkrylis:
         print("Не проверено: %s %s | %s" % (z["nomer"], z["stranica"], z.get("prichina", "")))
-    if schet[KRASNOE] or schet[INCIDENT]:
+    if svodka["trevoga"]:
         print("Красное и инциденты: руководителю сразу (компас 3, «Сразу звать руководителя»); ремонт вне очереди.")
     print("Снимок: %s; дрейф: %s; сводка: %s" % (put_snimka, put_snimka.with_suffix(".drejf.tsv").name,
                                                  put_snimka.with_suffix(".json").name))
