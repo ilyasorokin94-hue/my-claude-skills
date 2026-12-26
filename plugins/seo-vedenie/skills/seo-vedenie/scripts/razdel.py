@@ -6,7 +6,7 @@
   python3 scripts/razdel.py kompas/02-istochniki-i-zamery.md "Периоды" "Шум или сигнал"
       только эти разделы, вместе с их подразделами
 
-Имя раздела можно дать частью, регистр не важен. Раздела нет или под имя
+Имя раздела можно дать частью или номером («3а»), регистр не важен. Раздела нет или под имя
 подходят несколько: скрипт называет их и выходит с кодом 1.
 """
 import argparse
@@ -43,8 +43,13 @@ def razdely(tekst):
 
 
 def najti(najdeno, imya):
-    """Разделы, подходящие под имя: сначала точное совпадение, потом начало имени, потом часть."""
+    """Разделы, подходящие под имя: сначала номер («2.», «3а»), потом точное совпадение, начало имени, часть."""
     iskat = norm(imya)
+    nomer = re.fullmatch(r"\s*(\d+[а-я]?)\.?\s*", imya.lower())
+    if nomer:
+        est = [r for r in najdeno if re.match(re.escape(nomer.group(1)) + r"\.(?!\d)", r["imya"].lower())]
+        if est:
+            return est
     for prohodit in (lambda x: x == iskat, lambda x: x.startswith(iskat), lambda x: iskat in x):
         est = [r for r in najdeno if prohodit(norm(r["imya"]))]
         if est:

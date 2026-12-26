@@ -1001,7 +1001,10 @@ def cmd_okna(args) -> int:
             s = razbor.shum(r[1], r[3])
             print(f"  {r[0]}: {r[1]} → {r[3]}, " + ("внутри обычного разброса" if s["eto_shum"] else "больше обычного разброса")
                   + f" (±{s['koridor']:g})")
-    if args.brand:
+    if args.brand and not any(po_imeni):
+        print("ВНИМАНИЕ: по имени не нашлось ни одного перехода, значит имя, скорее всего, не вычтено. Проверьте выражение: "
+              f"gsc.py perf --site {site} --brand '{args.brand}'")
+    elif args.brand:
         print(f"Переходов по имени (видимые запросы): {' → '.join(str(x) for x in po_imeni)}. Скрытые Google запросы остались "
               "в таблице выше: часть из них тоже с именем, на страницах услуг и цен таких обычно мало")
     fayl = f"okna_{slug(site)}_{okna[0][0]}_{okna[-1][1]}{filtry(args)}{'_bez-imeni' if args.brand else ''}.tsv"
@@ -1245,7 +1248,7 @@ def cmd_crux(args) -> int:
 # --------------------------------------------------------------------------- cli
 
 def add_period(p):
-    p.add_argument("--days", type=int, default=28, help="длина периода, по умолчанию 28")
+    p.add_argument("--days", type=int, default=28, help="длина периода, по умолчанию %(default)s")
     p.add_argument("--start", help="YYYY-MM-DD")
     p.add_argument("--end", help="YYYY-MM-DD (по умолчанию сегодня-3: окончательные данные)")
     p.add_argument("--fresh", action="store_true", help="включить свежие неокончательные данные")

@@ -116,9 +116,66 @@ class Obhod(unittest.TestCase):
         self.assertIn("20 000", r[0])
         self.assertIn("58 000", r[0])
 
+    def test_cena_stroki_prays_u_pervoy_uslugi(self):
+        prays = "<table><tr><td>Имплант с коронкой под ключ</td><td>58 000 ₽</td></tr></table>"
+        s = sayt(s={"/ceny/": stranica("Цены", "Цены", prays),
+                    "/implantaciya/": stranica("Имплантация зубов в Энске", "Имплантация зубов", "<p>Цена от 20 000 рублей.</p>")})
+        r = razdel(pusk(s)[1], "Одна услуга, разные цены")
+        self.assertEqual(1, len(r))
+        self.assertTrue(r[0].startswith("- имплантация"), r[0])
+
+    def test_dva_materiala_ne_spor_o_cene(self):
+        s = sayt(s={"/ceny/": stranica("Цены", "Цены", "<p>Винир керамический 32 000 ₽</p><p>Имплант под ключ 58 000 ₽</p><p>Коронка 30 000 ₽</p>"),
+                    "/viniry/": stranica("Виниры в Энске", "Виниры", "<p>Винир композитный 12 000 ₽</p><p>Винир керамический 32 000 ₽</p>")})
+        self.assertEqual([], razdel(pusk(s)[1], "Одна услуга, разные цены"))
+
+    def test_odno_nazvanie_dve_ceny(self):
+        s = sayt(s={"/ceny/": stranica("Цены", "Цены", "<p>Винир композитный 12 000 ₽</p><p>Винир керамический 35 000 ₽</p>"),
+                    "/viniry/": stranica("Виниры в Энске", "Виниры", "<p>Винир композитный 12 000 ₽</p><p>Винир керамический 32 000 ₽</p>")})
+        self.assertEqual(1, len([x for x in razdel(pusk(s)[1], "Одна услуга, разные цены") if "виниры" in x]))
+
+    def test_ceny_sveryayutsya_s_listom_faktov(self):
+        with tempfile.TemporaryDirectory() as t:
+            f = Path(t) / "fakty-kliniki.yaml"
+            f.write_text('ceny:\n  - usluga: "Имплант под ключ"\n    cena: 61 000 ₽\n    data: 2026-12-01\n'
+                         '  - usluga: Коронка\n    cena_ot: 30000\n', encoding="utf-8")
+            r = razdel(pusk(sayt(), "--fakty", str(f))[1], "Одна услуга, разные цены")
+            self.assertEqual(1, len(r))
+            self.assertIn("лист фактов «Имплант под ключ 61 000 ₽»", r[0])
+            self.assertEqual([[61000], [30000]], [[n for n, _ in v] for v in o.ceny_faktov(f.read_text(encoding="utf-8")).values()])
+        self.assertEqual([], razdel(pusk(sayt())[1], "Одна услуга, разные цены"))
+
+    def test_zovyot_ostavit_zayavku_bez_formy(self):
+        zov = "<p>Имплант под ключ 58 000 ₽. Оставьте заявку, и мы перезвоним.</p><p>%s</p>" % VODA["implant"]
+        nachalo = "Зовёт оставить заявку"
+        s = sayt(s={"/implantaciya/": stranica("Имплантация зубов в Энске", "Имплантация зубов", zov)})
+        self.assertEqual(1, len(razdel(pusk(s)[1], nachalo)))
+        s = sayt(s={"/implantaciya/": stranica("Имплантация зубов в Энске", "Имплантация зубов", zov + '<form action="/f"><input name="tel"></form>')})
+        self.assertEqual([], razdel(pusk(s)[1], nachalo))
+
     def test_usluga_iz_prays_bez_stranicy(self):
         s = sayt(s={"/ceny/": stranica("Цены", "Цены", "<p>Винир керамический 32 000 ₽</p>")})
         self.assertIn("виниры", "\n".join(razdel(pusk(s)[1], "Услуга с ценой есть")))
+
+    def test_stranicu_bez_ssylok_nahodit_proba_adresa(self):
+        viniry = stranica("Виниры в Энске", "Виниры", "<p>Винир керамический 32 000 ₽</p>")
+        ssylok_net, uslugi_net = "Страница есть, а ссылок на неё нет", "Услуга с ценой есть"
+        s = sayt(s={"/viniry/": viniry}, karta=["/", "/ceny/", "/implantaciya/", "/koronki/"])
+        with tempfile.TemporaryDirectory() as t:
+            f = Path(t) / "fakty-kliniki.yaml"
+            f.write_text('prays:\n  - usluga: "Винир керамический"\n    cena: 32000\n  - usluga: "Брекеты"\n    cena: 90000\n', encoding="utf-8")
+            tekst = pusk(s, "--fakty", str(f))[1]
+            self.assertEqual(["- /viniry/ (взята: проба адреса)"], razdel(tekst, ssylok_net))
+            self.assertIn("нашёл страниц 1: /viniry/", tekst)
+            self.assertEqual(["- брекеты: лист фактов «Брекеты 90000»"], razdel(tekst, uslugi_net))
+
+            def vsegda_200(url, ua="", **_):     # сайт, который не умеет отвечать «страницы нет»
+                r = sayt()(url, ua)
+                return r if r.kod == 200 else zg.Otvet(200, url, [], r.zagolovki, stranica("Клиника", "Не нашли", "").encode("utf-8"), "")
+            tekst = pusk(vsegda_200, "--fakty", str(f))[1]
+            self.assertEqual([], razdel(tekst, ssylok_net))
+            self.assertEqual(2, len(razdel(tekst, uslugi_net)))
+        self.assertEqual([], razdel(pusk(s)[1], ssylok_net))     # без листа фактов адресов не пробуем
 
     def test_telefon_ne_nazhimaetsya_i_raznyy(self):
         s = sayt(s={"/ceny/": stranica("Цены", "Цены", "<p>Звоните +7 (911) 111-11-11</p>")})

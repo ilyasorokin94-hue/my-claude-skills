@@ -38,7 +38,7 @@ python3 google/scripts/kartochka.py --shag 5.2            # всё, на чём 
 python3 ../google-search-console/scripts/gsc.py doctor              # есть ли доступ к данным Google
 python3 ../google-search-console/scripts/gsc.py events --days 180   # сбои счёта и обновления, ключ не нужен
 python3 google/scripts/dostup_robotov.py АДРЕС [АДРЕС …]            # пускают ли роботов
-python3 google/scripts/obhod.py https://<домен>/ --spisok adresa.txt   # что есть на сайте: дубли, цены, запреты, спрятанное
+python3 google/scripts/obhod.py https://<домен>/ --spisok adresa.txt --fakty БАЗА/seo/fakty-kliniki.yaml   # дубли, цены, запреты, спрятанное
 python3 google/scripts/portret.py --nasha АДРЕС --chuzhie sosedi.tsv   # страница против соседей
 python3 google/scripts/zamer_otvetov.py plan ВОПРОСЫ --sistemy … --gorod … --vyhod СНИМОК   # таблица снимка ответов, потом schet и sravni
 python3 scripts/lint_otcheta.py ФАЙЛ --dannye ПАПКА                  # отчёт целиком: и Яндекс, и Google; --korotko для ответа руководителю

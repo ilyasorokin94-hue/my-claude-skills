@@ -267,8 +267,9 @@ class Plan(unittest.TestCase):
     def test_srochnyy_remont_sverh_scheta(self):
         stroka = next(x for x in HOROSHIY.split("\n") if x.startswith("| 1 | /implantaciya/"))
         semya = [stroka.replace("| 1 |", "| %d |" % i, 1) for i in range(1, 8)]
-        t = HOROSHIY.replace(stroka, "\n".join([stroka.replace("| 1 |", "| Р1 |", 1)] + semya))
-        self.assertNotIn("П-12", kody(t))
+        for nomer in ("П-1, ремонт", "Р1"):
+            t = HOROSHIY.replace(stroka, "\n".join([stroka.replace("| 1 |", "| %s |" % nomer, 1)] + semya))
+            self.assertNotIn("П-12", kody(t), nomer)
 
 
 class Istochniki(unittest.TestCase):

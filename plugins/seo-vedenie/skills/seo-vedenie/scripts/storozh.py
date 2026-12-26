@@ -70,7 +70,7 @@ UROK = re.compile(r"^###\s+(У-(\d{2})(\d{2})[-\w]*)\s*:?\s*(.*)$")
 
 
 def spisok_klinik(put):
-    """Таблица шаблона spisok-klinik.md -> [{klinika, baza, etap}]."""
+    """Таблица шаблона spisok-klinik.md -> [{klinika, baza, etap, otmetki, perenos}]."""
     put = Path(put)
     rez, zagolovok = [], None
     for s in put.read_text(encoding="utf-8").splitlines():
@@ -90,7 +90,10 @@ def spisok_klinik(put):
         if not baza or baza in ("…", "..."):
             continue
         put_bazy = Path(baza) if Path(baza).is_absolute() else put.parent / baza
-        rez.append({"klinika": r.get("клиника", "") or put_bazy.name, "baza": put_bazy, "etap": r.get("этап", "")})
+        otmetki = r.get("отметки", "").strip("`")  # файл пути, который ещё не переехал в базу клиники
+        rez.append({"klinika": r.get("клиника", "") or put_bazy.name, "baza": put_bazy, "etap": r.get("этап", ""),
+                    "otmetki": put.parent / otmetki if otmetki.endswith(".tsv") else None,
+                    "perenos": r.get("перенос", "").strip("`")})
     return rez
 
 
@@ -295,7 +298,9 @@ def put_kliniki(seo, segodnya):
     """Путь сайта -> (дела, строки сведений). Файла пути нет: сведения об этом."""
     put = Path(seo) / "put.tsv"
     if not put.exists():
-        return [], ["путь сайта не заведён (seo/put.tsv)"]
+        uzhe = put_sayta.uzhe_vedyotsya(put)
+        return ([{"vid": "путь", "dney": None, "derzhit": "агент", "tekst": uzhe}], []) if uzhe else (
+            [], ["путь сайта не заведён (seo/put.tsv)"])
     d = put_sayta.istochnik()
     try:
         shapka, ryady = put_sayta.prochitat_i_proverit(d, put)

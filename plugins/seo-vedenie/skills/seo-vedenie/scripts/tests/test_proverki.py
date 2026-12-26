@@ -182,8 +182,17 @@ def novyy_vid(tz):
 
 
 class ProverkaTz(Papka):
-    def zapusk(self, *dop, tz=TZ):
-        (self.seo / "zhurnal-pravok.md").write_text(ZHURNAL, encoding="utf-8")
+    def test_fakty_ryadom(self):
+        """Лист фактов рядом с журналом берётся сам: цена не из листа видна без ключа --fakty."""
+        _, bez = self.zapusk()
+        (self.seo / "fakty-kliniki.yaml").write_text("konsultaciya: 900\n", encoding="utf-8")
+        _, s_faktami = self.zapusk()
+        self.assertIn("файла фактов нет", bez["П-1"]["текст"][1])
+        self.assertNotIn("файла фактов нет", s_faktami["П-1"]["текст"][1])
+        self.assertNotEqual(s_faktami["П-1"]["текст"][0], proverka_tz.PROHODIT)
+
+    def zapusk(self, *dop, tz=TZ, zhurnal=ZHURNAL):
+        (self.seo / "zhurnal-pravok.md").write_text(zhurnal, encoding="utf-8")
         put = self.seo / "razbory" / "2026-12-14" / "tz.md"
         put.write_text(tz, encoding="utf-8")
         kod, vyvod = tiho(proverka_tz.main, [str(put), "--json"] + list(dop))
@@ -253,6 +262,27 @@ class ProverkaTz(Papka):
             self.assertEqual(g["П-1"]["директивы"][0], proverka_tz.NE_PROHODIT, chto)
         _, g = self.zapusk(tz=shablon % "добавить блок цен ниже первого экрана.")
         self.assertEqual(g["П-1"]["директивы"][0], proverka_tz.NE_PRIMENIMO)
+
+    def test_kontrolnuyu_stranicu_mozhno_vzyat_v_rabotu(self):
+        """Подошла очередь страницы, с которой сравнивают открытый пакет: флаг с подсказкой, а не запрет."""
+        zhurnal = ZHURNAL + """
+### П-7 · /k1/ · цены
+Статус: в ТЗ с 2026-12-14
+Пакет: нет
+Группа и поиск: «третья услуга», Яндекс
+Цифра «до»: 50 показов за 28 дней (Вебмастер)
+Признаки: код 200
+Тип и срок: контент
+Условие отката: страница выпала из индекса
+Контрольные страницы: /k7/, /k8/, /k9/
+"""
+        tz = "# ТЗ\n\n## П-7 (главная) · /k1/\nЧто: добавить блок цен ниже первого экрана.\n"
+        _, g = self.zapusk(tz=tz, zhurnal=zhurnal)
+        p7 = g["/k1/"]
+        self.assertEqual(p7["контроль"][0], proverka_tz.FLAG)
+        self.assertIn("ПК-1", p7["контроль"][1])
+        self.assertEqual(p7["окна"][0], proverka_tz.PROHODIT)
+        self.assertFalse([k for k, (u, _) in p7.items() if u == proverka_tz.NE_PROHODIT], p7)
 
     def test_ni_odnoy_pravki_ne_raspoznano(self):
         """Файл без заголовков «## Правка N» не проверен, а не «всё проходит»."""

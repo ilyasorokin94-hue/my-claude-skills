@@ -26,6 +26,10 @@
    Сошлись не все: «внесено иначе или частично», смотрит человек.
    Признаков нет: строка «без признаков», смотрит человек. В заголовке
    правки нет одного адреса страницы: «не проверено», карточку дописать.
+   Признак, верный ещё до правки, ничего не доказывает: в день задания
+   монитор запоминает, что уже верно, и такие признаки дальше не считает.
+4. Называет страницы, которые прямо сейчас закрыты от поиска или не
+   открываются, даже если прошлого снимка нет.
 Сайт не отвечает почти целиком (90 % страниц и больше) или ни одной страницы не
 открывали (нет адреса сайта, списка страниц и правок с адресом): снимок не
 сохраняется и журнал не трогается, иначе следующий запрос сравнил бы сайт со
@@ -62,6 +66,8 @@ PORYADOK = {KRASNOE: 0, INCIDENT: 1, ZHELTOE: 2, SVEDENIYA: 3}
 SNIMOK = re.compile(r"^(\d{4}-\d{2}-\d{2})\.tsv$")
 DATA_OTMETKI = re.compile(r"выложено\s+(\d{4}-\d{2}-\d{2})", re.I)
 SAYT_MOLCHIT = 0.9  # такая доля страниц без ответа: сайт отсюда не открывается, снимка нет
+NE_POKAZYVAYUT = ("kod", "pokaz", "ssylka", "telefon")  # чаще верны и до правки: по ним не видно, что её начали
+ZAKRYTO = ("запрет индексации", "robots.txt закрывает", "ответ ", "не открылась")  # замечания: в поиске страницы нет
 BEZ_ADRESA = "в заголовке правки нет одного адреса страницы: допиши карточку (модуль 03, «Карточки старого образца»)"
 
 
@@ -172,6 +178,37 @@ def znachenie_vylozheno(otmetka, segodnya):
     return "не позже %s (monitor_vnedreniya.py: признаки совпали)" % segodnya.isoformat()
 
 
+def bylo_do_pravok(*snimki):
+    """{номер правки: {признак: был ли верен до неё}} из сводок прошлых сверок; последняя важнее."""
+    itog = {}
+    for snimok in snimki:
+        try:
+            itog.update(json.loads(snimok.with_suffix(".json").read_text(encoding="utf-8")).get("do_pravki") or {})
+        except (OSError, ValueError, AttributeError):  # снимка нет, сводки нет или она старая
+            pass
+    return itog
+
+
+def nachata(spisok_pr, itogi, do):
+    """Начали ли вносить: верен хоть один признак, который до правки верен не был."""
+    for p, x in zip(spisok_pr, itogi):
+        bylo = do.get(p["ishodnik"])
+        if x["ok"] is True and (bylo is False or bylo is None and p["vid"] not in NE_POKAZYVAYUT):
+            return True
+    return False
+
+
+def zakrytye(stroki, v_tz_po_klyuchu):
+    """Страницы, которых сейчас нет в поиске: закрыты или не открываются. С номером правки, если она в ТЗ."""
+    rez = []
+    for s in stroki:
+        prichiny = [z for z in (s["zamechaniya"] or "").split("; ") if z.startswith(ZAKRYTO)]
+        if prichiny:
+            rez.append({"url": s["url"], "prichina": "; ".join(prichiny),
+                        "v_tz": v_tz_po_klyuchu.get(tablicy.klyuch_adresa(s["url"]), [])})
+    return rez
+
+
 def zapusk(a, proverit=sverka_stranic.proverit, srok=None):
     if srok is None and proverit is sverka_stranic.proverit:  # со своей проверкой страниц (тесты) в сеть не ходим
         srok = sertifikat.srok
@@ -262,6 +299,7 @@ def zapusk(a, proverit=sverka_stranic.proverit, srok=None):
     papka.mkdir(parents=True, exist_ok=True)
     put_snimka = papka / ("%s.tsv" % segodnya.isoformat())
     prev = proshlyy_snimok(papka, segodnya)
+    do_pravki = bylo_do_pravok(prev, put_snimka)  # сегодня уже сверяли: утренняя сводка тоже нужна
     with open(put_snimka, "w", encoding="utf-8", newline="") as f:
         w = csv.DictWriter(f, fieldnames=sverka_stranic.POLYA, delimiter="\t", extrasaction="ignore")
         w.writeheader()
@@ -309,9 +347,16 @@ def zapusk(a, proverit=sverka_stranic.proverit, srok=None):
             continue
         itogi = pr.proverit(spisok_pr, stranica)
         zapis["itogi"] = itogi
+        if s["zhdet_dney"] == 0 and s["nomer"] not in do_pravki and all(x["ok"] is not None for x in itogi):
+            do_pravki[s["nomer"]] = {x["priznak"]: x["ok"] for x in itogi}  # день задания: так было до правки
+        do = do_pravki.get(s["nomer"], {})
         if any(x["ok"] is None for x in itogi):
             zapis["prichina"] = "; ".join(x["fakt"] for x in itogi if x["ok"] is None)[:200]
             ne_otkrylis.append(zapis)
+        elif all(x["ok"] is True and do.get(x["priznak"]) for x in itogi):
+            zapis["prichina"] = ("признаки сошлись, но они были верны уже в день задания; внесено: поставь «Выложено» "
+                                 "сам, не внесено: замени признаки")
+            bez_priznakov.append(zapis)
         elif all(x["ok"] is True for x in itogi):
             zapis["vylozheno"] = znachenie_vylozheno(otmetka, segodnya)
             vylozheny.append(zapis)
@@ -322,7 +367,7 @@ def zapusk(a, proverit=sverka_stranic.proverit, srok=None):
             ]
             if sroki_zamerov.V_TZ.search(s["status"]):
                 izmeneniya.append((s["nomer"], "Статус", "выложена", "zamenit", ()))
-        elif any(x["ok"] is True for x in itogi):
+        elif nachata(spisok_pr, itogi, do):
             inache.append(zapis)
         else:
             zhdut.append(zapis)
@@ -331,6 +376,7 @@ def zapusk(a, proverit=sverka_stranic.proverit, srok=None):
     if a.zapisat and izmeneniya and put_zhurnala.exists():
         zapisano = zhurnal.zapisat_fayl(put_zhurnala, izmeneniya)
 
+    zakryto = zakrytye(stroki, v_tz_po_klyuchu)
     schet = {u: sum(1 for x in drejf if x["uroven"] == u) for u in PORYADOK}
     svodka = {
         "data": segodnya.isoformat(), "stranic": len(stroki), "etalon": len(etalon),
@@ -338,8 +384,11 @@ def zapusk(a, proverit=sverka_stranic.proverit, srok=None):
         "dolya_bez_otveta": round(dolya, 3), "drejf": schet,
         "vylozheno": vylozheny, "inache": inache, "zhdut": zhdut,
         "bez_priznakov": bez_priznakov, "ne_otkrylis": ne_otkrylis,
+        "zakryto": zakryto,
+        "do_pravki": {s["nomer"]: do_pravki[s["nomer"]] for _, s in v_tz if s["nomer"] in do_pravki},
         "zapisano_v_zhurnal": zapisano, "robots_izmenilsya": sorted(izm_robots), "sertifikat": sert,
-        "trevoga": bool(schet[KRASNOE] or schet[INCIDENT] or krasnyy_sert),
+        # Уже закрытая страница: тревога один раз, при первом знакомстве. Дальше её напоминает строка «Закрыто».
+        "trevoga": bool(schet[KRASNOE] or schet[INCIDENT] or krasnyy_sert or zakryto and not prev),
     }
     with open(put_snimka.with_suffix(".json"), "w", encoding="utf-8") as f:
         json.dump(svodka, f, ensure_ascii=False, indent=1, default=str)
@@ -354,6 +403,9 @@ def zapusk(a, proverit=sverka_stranic.proverit, srok=None):
     for x in [d for d in drejf if d["uroven"] in (KRASNOE, INCIDENT, ZHELTOE)][:25]:
         print("  [%s] %s | %s: «%s» -> «%s»%s" % (x["uroven"], x["url"], x["pole"], x["bylo"][:70], x["stalo"][:70],
                                                  " | " + x["klass"] if x["klass"] else ""))
+    for z in zakryto[:15]:
+        print("  Закрыто от поиска или не открывается: %s | %s%s" % (
+            z["url"], z["prichina"], " | в ТЗ " + ", ".join(z["v_tz"]) if z["v_tz"] else ""))
     for sayt_, (dob, ubr) in izm_robots.items():
         print("  [жёлтое] robots.txt %s изменился: %s" % (sayt_, "; ".join(["+ " + s for s in dob] + ["- " + s for s in ubr])[:200]))
     if sert:
@@ -368,8 +420,9 @@ def zapusk(a, proverit=sverka_stranic.proverit, srok=None):
         print("Ждёт выкладки: %s %s%s" % (z["nomer"], z["stranica"],
                                          ", в ТЗ %d дн." % z["zhdet_dney"] if z["zhdet_dney"] is not None else ""))
     for z in bez_priznakov:
+        poyasnenie = "непонятно: " + "; ".join(z["oshibki"]) if z.get("oshibki") else z.get("prichina")
         print("Без признаков, смотрит человек: %s %s%s" % (z["nomer"], z["stranica"],
-                                                         " | непонятно: " + "; ".join(z["oshibki"]) if z.get("oshibki") else ""))
+                                                         " | " + poyasnenie if poyasnenie else ""))
     for z in ne_otkrylis:
         print("Не проверено: %s %s | %s" % (z["nomer"], z["stranica"], z.get("prichina", "")))
     if svodka["trevoga"]:

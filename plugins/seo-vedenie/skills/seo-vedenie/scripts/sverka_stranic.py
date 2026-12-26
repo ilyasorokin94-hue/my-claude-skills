@@ -366,6 +366,8 @@ def proverit(url, timeout=20, max_redirektov=5, robots_kesh=None):
         stroka["_ssylki"] = vnutrennie_ssylki(stroka.get("_ssylki"), tekushchiy)
         stroka["_ssylki_teksta"] = vnutrennie_ssylki(stroka.get("_ssylki_teksta"), tekushchiy)
         stroka["ssylok"] = len(stroka["_ssylki"])
+    elif kod == 200 and ("xml" in tip or tip.startswith("text/")):  # карта сайта, robots.txt: только текст
+        stroka["_tekst"] = raskodirovat(telo, zagolovki)
     if x_robots:
         stroka["robots"] = (stroka["robots"] + "; " if stroka["robots"] else "") + "x-robots-tag: " + x_robots
     if robots_kesh is not None:
@@ -387,6 +389,8 @@ def zamechaniya(s, itog_kod):
         z.append("редирект %s -> код %s" % (s["kod"], itog_kod))
     if itog_kod != 200:
         z.append("ответ %s" % itog_kod)
+        return z
+    if s["h1_shtuk"] == "":  # карта сайта, robots.txt, файл: заголовков у них не бывает, noindex им не помеха
         return z
     if not s["title"]:
         z.append("нет title")

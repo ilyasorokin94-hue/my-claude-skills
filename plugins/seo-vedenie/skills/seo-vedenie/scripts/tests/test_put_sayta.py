@@ -7,6 +7,7 @@ put_sayta: источник, файл клиники, следующий шаг,
 import copy
 import io
 import json
+import os
 import re
 import shutil
 import sys
@@ -22,6 +23,7 @@ import proverka_teksta  # noqa: E402
 import put_sayta as ps  # noqa: E402
 import storozh  # noqa: E402
 
+os.environ["SEO_VEDENIE_CONFIG"] = os.devnull  # настройка агентства на этом компьютере тестам не нужна
 DEN = date(2026, 3, 2)
 SEGODNYA = ["--segodnya", DEN.isoformat()]
 
@@ -506,6 +508,47 @@ class Fayl(Put):
         kod, vyvod = tiho(["gde", str(self.put)] + SEGODNYA)
         self.assertEqual(kod, 2, vyvod)
         self.assertIn("этого шага нет", vyvod)
+
+
+class ObshchayaPapka(Put):
+    """Отметки сайта ведут в общей папке агентства, а в базе клиники их ещё нет."""
+
+    def setUp(self):
+        super().setUp()
+        self.baza, self.obshch = self.papka / "bazy" / "a", self.papka / "obshch"
+        self.baza.mkdir(parents=True)
+        self.v_baze, self.otmetki = self.baza / "seo" / "put.tsv", self.obshch / "put" / "a.tsv"
+        tiho(["nachat", str(self.otmetki), "--vhod", "а", "--sayt", "Первая"] + SEGODNYA)
+        spisok = self.obshch / "spisok-klinik.md"
+        spisok.write_text("| Клиника | База | Этап | Отметки | Перенос |\n|---|---|---|---|---|\n"
+                          "| Первая | %s | ведение | `put/a.tsv` | `python3 perenos.py a` |\n"
+                          "| Вторая | %s | ведение | | |\n" % (self.baza, self.papka / "bazy" / "b"), encoding="utf-8")
+        nastroyka = self.papka / "config.json"
+        nastroyka.write_text(json.dumps({"spisok_klinik": str(spisok)}), encoding="utf-8")
+        os.environ["SEO_VEDENIE_CONFIG"] = str(nastroyka)
+        self.addCleanup(os.environ.__setitem__, "SEO_VEDENIE_CONFIG", os.devnull)
+
+    def test_put_zanovo_ne_zavodim(self):
+        for argv in (["gde", str(self.baza)], ["nachat", str(self.baza), "--vhod", "а"]):
+            kod, vyvod = tiho(argv + SEGODNYA)
+            self.assertEqual(kod, 2, vyvod)
+            self.assertIn("заново не заводите", vyvod)
+            self.assertIn("python3 perenos.py a", vyvod)
+        self.assertFalse(self.v_baze.exists(), "поверх уже отмеченного пути завели новый")
+        dela, _ = storozh.put_kliniki(self.baza / "seo", DEN)
+        self.assertIn("python3 perenos.py a", dela[0]["tekst"])
+        kod, vyvod = tiho(["gde", str(self.papka / "bazy" / "b")] + SEGODNYA)
+        self.assertIn("заведите командой nachat", vyvod)       # этого сайта в общей папке нет
+
+    def test_posle_perenosa_glavnaya_baza_kliniki(self):
+        kod, vyvod = tiho(["svod"] + SEGODNYA)                   # список взят из настройки
+        self.assertEqual(kod, 2)                                # у второй клиники пути нет нигде
+        self.assertIn("| Первая |", vyvod)
+        self.v_baze.parent.mkdir()
+        shutil.copy(self.otmetki, self.v_baze)
+        self.assertEqual(tiho(["otmetit", str(self.baza), "1.1", "--status", "готово", "--dokazatelstvo", "файл"] + SEGODNYA)[0], 0)
+        sost = json.loads(tiho(["svod", "--json"] + SEGODNYA)[1])["sayty"][0]
+        self.assertEqual((sost["sayt"], sost["sleduyushchiy"]["shag"] != "1.1"), ("Первая", True), "сводка читает старый файл")
 
 
 class Svod(Put):

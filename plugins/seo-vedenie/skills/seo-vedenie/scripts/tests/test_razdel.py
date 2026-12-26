@@ -82,6 +82,13 @@ class Razdel(unittest.TestCase):
         self.assertNotIn("Текст о шуме.", vyvod)
         self.assertNotIn("Вступление.", vyvod)
 
+    def test_razdel_po_nomeru(self):
+        for nomer in ("1", "1."):
+            kod, vyvod, _ = zapusk(self.list, nomer)
+            self.assertEqual(kod, 0, nomer)
+            self.assertIn("Текст о периодах.", vyvod)
+        self.assertEqual(zapusk(self.list, "17")[0], 1)
+
     def test_tochnoe_imya_glavnee_chasti(self):
         kod, vyvod, _ = zapusk(self.list, "Шум или сигнал")
         self.assertEqual(kod, 0)

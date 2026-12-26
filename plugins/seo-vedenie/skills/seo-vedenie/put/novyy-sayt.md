@@ -179,7 +179,7 @@ Google по такой зоне [понимает страну](https://develope
 
 ```
 python3 google/scripts/dostup_robotov.py https://сайт/услуга/ https://сайт/ --est "цена с этой страницы"
-python3 google/scripts/obhod.py https://сайт/ --vyhod БАЗА/seo/google/obhod-<дата>.tsv
+python3 google/scripts/obhod.py https://сайт/ --fakty БАЗА/seo/fakty-kliniki.yaml --vyhod БАЗА/seo/google/obhod-<дата>.tsv
 python3 scripts/sverka_stranic.py --sitemap https://сайт/sitemap.xml --out БАЗА/seo/dannye/den-otkrytiya.tsv
 python3 scripts/monitor_vnedreniya.py --baza БАЗА
 ```

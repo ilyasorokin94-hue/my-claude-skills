@@ -157,6 +157,15 @@ class Zapusk(unittest.TestCase):
         self.assertIn("Клинике показывать рано", tekst)
         self.assertNotIn("Для отчёта клинике", tekst)
 
+    def test_karta_starogo_obrazca(self):
+        """Карта первой версии: группы есть, но таблица без названия. Скрипт говорит, что с ней делать."""
+        staraya = "# Карта запросов\n\n| Группа | Страница | Спрос | Яндекс |\n|---|---|---|---|\n| Виниры | /viniry/ | 120 | 7 |\n"
+        with self.assertRaisesRegex(ds.OshibkaKarty, "Карта старого образца"):
+            ds.prochitat_kartu(staraya)
+        with self.assertRaises(ds.OshibkaKarty) as e:
+            ds.prochitat_kartu("# Заметки\n\nНи одной таблицы.\n")
+        self.assertNotIn("старого образца", str(e.exception))
+
     def test_blank_karty_podhodit(self):
         """Скрипт и бланк знают одни и те же таблицы и столбцы."""
         blank = (KOREN / "shablony" / "karta-zaprosov.md").read_text(encoding="utf-8")

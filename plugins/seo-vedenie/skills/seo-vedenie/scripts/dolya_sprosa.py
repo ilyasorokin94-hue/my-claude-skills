@@ -122,7 +122,9 @@ def prochitat_kartu(tekst):
     """Карта -> (группы, замечания). Группа: imya, spros, reshenie, adres, data, yandex, google."""
     karta = tablica(tekst, "Группа → адрес")
     if karta is None:
-        raise OshibkaKarty("в файле нет таблицы «Группа → адрес»")
+        raise OshibkaKarty("в файле нет таблицы «Группа → адрес»" + (
+            ". Похоже на карту старого образца: как перенести её в бланк, написано в put/spros-i-karta.md, "
+            "раздел «Карта старого образца»" if re.search(r"^\|\s*Группа\s*\|", tekst, re.M) else ""))
     if karta and pole(karta[0], "Спрос") is None:
         raise OshibkaKarty("в таблице «Группа → адрес» нет столбца «Спрос в регионе, ход»")
     gruppy, zamech, uzhe = [], [], {}

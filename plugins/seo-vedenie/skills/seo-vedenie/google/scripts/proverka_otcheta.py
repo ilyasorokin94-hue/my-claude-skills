@@ -44,7 +44,7 @@ STOP, VNIMANIE = "стоп", "внимание"
 NEDEL_DO_SUDA = 28          # раньше четырёх недель о результате не судим
 MALO = 10                   # при такой базе проценты не пишем
 RABOT_V_PLANE = 7
-REMONT = re.compile(r"[рp]\s?\d")
+REMONT = re.compile(r".*ремонт|[рp]\s?\d")
 PROBEL = "[ \u00a0\u202f]"
 CHISLO = r"(?:\d{1,3}(?:" + PROBEL + r"\d{3})+|\d+)(?:[.,]\d+)?"
 PARA = re.compile(r"(?<![\d.,])(" + CHISLO + r")\s*(?:→|->)\s*(" + CHISLO + r")(?![.,]?\d)")
@@ -512,7 +512,7 @@ def p12(o):
         adres = s.yacheyka(PLAN[0][1])
         if adres and "адрес" not in pusto and not ADRES.search(nizh(adres)):
             rez.append(_n("П-12", STOP, s.n, "«%s» не адрес: укажите страницу" % adres, s.t))
-    raboty = [s for s in plan if not REMONT.match(nizh(s.yacheyka("№") or ""))]      # Р1, Р2: срочный ремонт сверх счёта
+    raboty = [s for s in plan if not REMONT.match(nizh(s.yacheyka("№") or ""))]      # «П-2, ремонт»: срочный ремонт сверх счёта
     if len(raboty) > RABOT_V_PLANE:
         rez.append(_n("П-12", VNIMANIE, raboty[RABOT_V_PLANE].n, "работ %d: больше семи за круг не вносят, оставьте главное" % len(raboty)))
     return rez

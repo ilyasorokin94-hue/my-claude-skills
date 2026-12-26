@@ -204,6 +204,17 @@ class OknaTests(unittest.TestCase):
         self.assertRegex(ekran, r"остальное\s+0\s+0\s+30\s+1000")
         self.assertIn("услуги и цены: 60 → 20, больше обычного разброса", ekran)
         self.assertIn("Переходов по имени (видимые запросы): 20 → 0", ekran)
+        self.assertNotIn("имя, скорее всего, не вычтено", ekran)
+
+    def test_imya_ne_nashlos_ni_razu(self):
+        """Опечатка в выражении имени: главная цифра с именем внутри не выдаётся за чистую."""
+        g = Google().pokazy("2026-08-01", "2026-08-10", "/uslugi/a/", kliki=5, pokazy=100, query="ромашка имплант")
+        g.pokazy("2026-09-01", "2026-09-10", "/uslugi/a/", kliki=5, pokazy=100, query="ромашка имплант")
+        kod, ekran, _ = zapusk(g, "okna", "--site", "example.ru", "--brand", "ромшк",
+                               "--okno", "2026-08-01:2026-08-10", "--okno", "2026-09-01:2026-09-10")
+        self.assertEqual(kod, 0)
+        self.assertIn("имя, скорее всего, не вычтено", ekran)
+        self.assertIn("--brand 'ромшк'", ekran)
 
     def test_raznaya_dlina_i_oshibki(self):
         g = Google().pokazy("2026-08-01", "2026-09-10", "/a/", kliki=5, pokazy=100)

@@ -331,6 +331,64 @@ class Monitor(Baza):
         s = sroki_zamerov.sostoyanie(sroki_zamerov.razobrat(t)[0], date(2026, 12, 14))
         self.assertEqual(s["vylozheno"], date(2026, 12, 14))
 
+    def test_priznaki_vernye_do_pravki(self):
+        """«код 200» верен и у нетронутой страницы: это не «внесено частично». Что было верно, запоминает день задания."""
+        self.zhurnal("".join("### П-%d · /p%d/ · правка\nСтатус: в ТЗ с 2026-12-10\nПризнаки: %s\nВыложено:\n\n" % x for x in (
+            (1, 1, "текст «Новая цена»; код 200"), (2, 2, "текст «старое»; текст «Новая цена»"),
+            (3, 3, "текст «старое»; код 200"), (4, 4, "текст «Новая цена»; нет «старое»"))))
+        teksty = {}
+
+        def proverit(url, timeout=20, robots_kesh=None):
+            return stranica(url, "Т", tekst="старое " + teksty.get(tablicy.klyuch_adresa(url), "слово " * 200))
+
+        def den(d):
+            kod, vyvod = tiho(monitor_vnedreniya.main, ["--baza", str(self.koren), "--bez-robots", "--delay", "0",
+                                                        "--segodnya", d, "--zapisat"], proverit=proverit)
+            sv = json.loads((self.seo / "dannye" / "monitor" / (d + ".json")).read_text(encoding="utf-8"))
+            return kod, vyvod, {k: [z["nomer"] for z in sv[k]] for k in ("vylozheno", "inache", "zhdut", "bez_priznakov")}
+        kod, vyvod, itog = den("2026-12-10")  # день задания: на сайте ничего не меняли
+        self.assertEqual((kod, itog), (0, {"vylozheno": [], "inache": [], "zhdut": ["П-1", "П-2", "П-4"],
+                                           "bez_priznakov": ["П-3"]}), vyvod)
+        self.assertIn("П-3 /p3/ | признаки сошлись, но они были верны уже в день задания", vyvod)
+        teksty.update({"/p1": "Новая цена", "/p4": "Новая цена"})
+        kod, vyvod, itog = den("2026-12-13")  # П-1 внесли, у П-4 забыли убрать старый текст
+        self.assertEqual(itog, {"vylozheno": ["П-1"], "inache": ["П-4"], "zhdut": ["П-2"], "bez_priznakov": ["П-3"]}, vyvod)
+        self.assertEqual(self.prochitat().count("Выложено: не позже 2026-12-13"), 1)
+
+    def test_priznaki_bez_dnya_zadaniya(self):
+        """В день задания не сверяли: один «код 200» всё равно не значит, что правку начали."""
+        self.zhurnal("### П-1 · /a/ · правка\nСтатус: в ТЗ с 2026-12-01\n"
+                     "Признаки: текст «Новая цена»; ссылка /ceny/; код 200\nВыложено:\n")
+        kod, vyvod = tiho(monitor_vnedreniya.main, ["--baza", str(self.koren), "--bez-robots", "--delay", "0",
+                                                    "--segodnya", "2026-12-14"], proverit=self.sayt(1))
+        self.assertIn("Ждёт выкладки: П-1 /a/, в ТЗ 13 дн.", vyvod)
+        self.assertNotIn("Внесено иначе или частично", vyvod)
+
+    def test_zakrytaya_stranica_v_pervom_snimke(self):
+        """Страница закрыта давно, сравнивать не с чем: говорим сразу, тревога один раз."""
+        self.zhurnal("### П-1 · /a/ · открыть\nСтатус: в ТЗ с 2026-12-13\nПризнаки: показ в поиске разрешён\nВыложено:\n")
+
+        def proverit(url, timeout=20, robots_kesh=None):
+            s = stranica(url, "Т")
+            s.update({"robots": "noindex", "zamechaniya": "нет canonical; запрет индексации"})
+            return s
+        argv = ["--baza", str(self.koren), "--bez-robots", "--delay", "0", "--segodnya"]
+        for d, zhdem in (("2026-12-13", 3), ("2026-12-14", 0)):
+            kod, vyvod = tiho(monitor_vnedreniya.main, argv + [d], proverit=proverit)
+            self.assertEqual(kod, zhdem, vyvod)
+            self.assertIn("Закрыто от поиска или не открывается: %s/a/ | запрет индексации | в ТЗ П-1" % SAYT, vyvod)
+            self.assertIn("Ждёт выкладки: П-1", vyvod)
+
+    def test_karta_sayta_ne_stranica(self):
+        """Правка карты сайта: заголовков у файла нет, текст есть, признаки по нему проверяются."""
+        telo = "<urlset><url><loc>%s/a/</loc></url></urlset>" % SAYT
+        with mock.patch.object(sverka_stranic, "zaprosit", return_value=(
+                200, {"Content-Type": "application/xml; charset=utf-8", "X-Robots-Tag": "noindex"}, telo.encode("utf-8"))):
+            s = sverka_stranic.proverit(SAYT + "/sitemap.xml")
+        self.assertEqual((s["itog_kod"], s["zamechaniya"]), (200, ""))
+        spisok, oshibki = pr.razobrat("текст «/a/»; нет «/staraya/»")
+        self.assertEqual(([x["ok"] for x in pr.proverit(spisok, s)], oshibki), ([True, True], []))
+
     def test_srok_sertifikata(self):
         """Истёк: красное, код 3 и тревога для сторожа. Осталось мало: жёлтое. Порядок: одна строка."""
         self.zhurnal(ZHURNAL_MONITORA)
@@ -733,6 +791,30 @@ class ZamerPaketa(Baza):
         self.assertEqual(kod, 0, vyvod)
         self.assertIn("поле «Пакет» пустое, их скрипт не судит: П-4 /z/.", vyvod)
         self.assertNotIn("не судит", tiho(zamer_paketa.main, argv + ["--paket", "ПК-1"])[1])
+
+    def test_pravlennaya_kontrolnaya_vyhodit_iz_sravneniya(self):
+        """Следующую услугу взяли, не дожидаясь суда: с дня выкладки её страница уже не мерило."""
+        ryad = self.seo / "r.tsv"
+        ryad_po_dnyam(ryad, date(2026, 7, 1), date(2026, 11, 9),
+                      lambda d, u: 12 if u in ("/p1/", "/p2/") and d >= date(2026, 10, 3) else 5)
+        for vylozheno, robot, kod, vyshli in (
+                ("2026-10-20", "2026-10-22", "malo_dannyh", ["/k1"]),  # внутри окна «после»
+                ("2026-08-25", "2026-09-10", "malo_dannyh", ["/k1"]),  # выложена раньше, робот увидел внутри «до»
+                ("2026-11-05", "2026-11-07", "rost", None),  # после окон: сравнение честное
+                ("2026-08-01", "2026-08-03", "rost", None)):  # задолго до окон
+            self.zhurnal(ZHURNAL_PAKETA + """
+### П-7 · /k1/ · цены
+Статус: выложена
+Пакет: ПК-4
+Группа и поиск: «третья», Google
+Выложено: %s
+Робот увидел: %s Google
+""" % (vylozheno, robot))
+            _, vyvod = tiho(zamer_paketa.main, ["--baza", str(self.koren), "--google", str(ryad), "--srok", "28",
+                                                "--segodnya", "2026-11-10", "--json", "--paket", "ПК-1"])
+            g = json.loads(vyvod)["pakety"][0]["poiskoviki"]["Google"]
+            self.assertEqual((g["kod"], g.get("vyshli_iz_kontrolya")), (kod, vyshli), vylozheno)
+            self.assertEqual("из сравнения вышли" in " ".join(g["zamechaniya"]), bool(vyshli), vylozheno)
 
     def test_rano(self):
         self.zhurnal(ZHURNAL_PAKETA)

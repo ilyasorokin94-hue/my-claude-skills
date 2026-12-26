@@ -16,6 +16,7 @@ put/put-sayta.json. Состояние сайта лежит в закрытой
   python put_sayta.py shag 5.4                    один шаг целиком: зачем, как, чем доказать
   python put_sayta.py svod <база А>/seo/put.tsv <база Б>/seo/put.tsv
   python put_sayta.py svod --spisok <рабочая папка>/seo/spisok-klinik.md
+  python put_sayta.py svod          список берём из ~/.config/seo-vedenie/config.json
   python put_sayta.py proverka      цел ли источник и свежи ли страницы
   python put_sayta.py stranica      собрать страницы пути из источника
 
@@ -28,6 +29,7 @@ napravlenie и otmetit. Появился в методике новый шаг: 
 """
 import argparse
 import json
+import os
 import sys
 from datetime import date
 from pathlib import Path
@@ -313,11 +315,40 @@ def fayl_puti(put):
     return put
 
 
+def spisok_agentstva():
+    """Список клиник агентства из настройки {"spisok_klinik": путь}. Настройки нет: None, клиника одна."""
+    fayl = Path(os.environ.get("SEO_VEDENIE_CONFIG") or Path.home() / ".config" / "seo-vedenie" / "config.json")
+    try:
+        spisok = Path(json.loads(fayl.read_text(encoding="utf-8"))["spisok_klinik"]).expanduser()
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+    return spisok if spisok.is_file() else None
+
+
+def fayl_kliniki(k):
+    """Где сейчас файл пути клиники из списка: в её базе, а до переноса там, где назван в столбце «Отметки»."""
+    v_baze = Path(k["baza"]) / "seo" / "put.tsv"
+    return k["otmetki"] if k["otmetki"] and not v_baze.exists() else v_baze
+
+
+def uzhe_vedyotsya(put):
+    """Файла пути в базе нет, но отметки сайта уже ведут в общей папке: заводить путь заново нельзя."""
+    spisok = spisok_agentstva()
+    if not spisok or Path(put).name != "put.tsv":
+        return ""
+    import storozh  # только здесь: сторож сам зовёт этот скрипт
+    for k in storozh.spisok_klinik(spisok):
+        if k["otmetki"] and k["otmetki"].exists() and Path(k["baza"]).resolve() == Path(put).resolve().parent.parent:
+            return ("отметки сайта «%s» уже есть, путь заново не заводите. Сначала перенесите их в эту базу: %s"
+                    % (k["klinika"], k["perenos"] or "скопируйте %s в %s" % (k["otmetki"], put)))
+    return ""
+
+
 def prochitat(put):
     """seo/put.tsv -> (шапка {путь, сайт, вход, начат}, строки)."""
     put = fayl_puti(put)
     if not put.exists():
-        raise OshibkaPuti("нет файла %s: заведите командой nachat" % put)
+        raise OshibkaPuti("нет файла %s: %s" % (put, uzhe_vedyotsya(put) or "заведите командой nachat"))
     shapka, telo = {}, []
     for s in put.read_text(encoding="utf-8-sig").splitlines():
         if s.startswith("#"):
@@ -634,6 +665,9 @@ def k_nachat(d, a):
     put = Path(a.put)
     if put.exists():
         raise OshibkaPuti("%s уже есть, поверх не пишу" % put)
+    uzhe = uzhe_vedyotsya(put)
+    if uzhe:
+        raise OshibkaPuti(uzhe)
     vhod = VHOD_LATINICEY.get(a.vhod.lower(), a.vhod.lower())
     if vhod not in d["vhody"]:
         raise OshibkaPuti("вход «%s»: нужен %s" % (a.vhod or "", " или ".join(
@@ -697,9 +731,10 @@ def k_svod(d, a):
     for x in a.sayty or []:
         imya, znak, put = x.partition("=")
         puti.append((imya.strip(), fayl_puti(put)) if znak else ("", fayl_puti(x)))  # имя возьмём из шапки файла
-    if a.spisok:
+    spisok = a.spisok or (None if puti else spisok_agentstva())
+    if spisok:
         import storozh  # только здесь: сторож сам зовёт этот скрипт
-        puti += [(k["klinika"], Path(k["baza"]) / "seo" / "put.tsv") for k in storozh.spisok_klinik(a.spisok)]
+        puti += [(k["klinika"], fayl_kliniki(k)) for k in storozh.spisok_klinik(spisok)]
     if not puti:
         raise OshibkaPuti("svod: назовите файлы put.tsv (можно «Имя=путь») или --spisok")
     sost, bez = [], []

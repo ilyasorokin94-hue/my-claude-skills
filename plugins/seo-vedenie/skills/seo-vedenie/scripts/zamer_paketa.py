@@ -10,6 +10,9 @@
   прошлом окне;
 - суммы кликов и показов и позиция с весом показов по страницам пакета
   и контрольным страницам из дневных рядов (дата × страница);
+- контрольная страница, которую саму правили внутри окон (это видно по
+  журналу), из сравнения выходит: на маленьком сайте следующую услугу берут,
+  не дожидаясь суда;
 - вердикт lib/zamer.py sud_paketa: рост, падение, шум (не отличить от
   шума), мало данных (меньше 100 кликов и 1000 показов или меньше трёх
   контрольных), не измеримо (событие в окне, значимое плацебо), нет данных
@@ -170,6 +173,18 @@ def sobytiya_v_okne(faily, pk, nachalo, konec, paket):
     return rez
 
 
+def pravlennyy_kontrol(paket, pk, okno):
+    """Контрольные страницы, которые сами правили внутри окон -> {ключ: (номер правки, выложено)}.
+
+    Правка мешает со дня выкладки до дня, когда её увидел робот: такая страница уже не мерило."""
+    rez = {}
+    for k in sorted(paket["kontrol_klyuchi"]):
+        for nomer, vylozheno, robot in paket.get("kontrol_pravki", {}).get(k, []):
+            if vylozheno <= okno["posle"][1] and max(vylozheno, robot.get(pk) or vylozheno) >= okno["do"][0]:
+                rez.setdefault(k, (nomer, vylozheno))
+    return rez
+
+
 def otkat_po_umolchaniyu(sud):
     """Цифра пакета на треть ниже «до» при |z| ≥ 2 -> True; посчитать нельзя -> None."""
     p = sud.get("paket")
@@ -213,7 +228,12 @@ def sudit(paket, pk, n, segodnya, dannye, sobytiya_faily):
         rez.update(kod="net_dannyh", prichina="ряд %s..%s не покрывает окна %s..%s: неизвестно, а не ноль" % (
             pokrytie[0], pokrytie[1], okno["do"][0], okno["posle"][1]))
         return rez
-    k_p, k_k = paket["klyuchi"], paket["kontrol_klyuchi"]
+    vyshli = pravlennyy_kontrol(paket, pk, okno)
+    k_p, k_k = paket["klyuchi"], paket["kontrol_klyuchi"] - set(vyshli)
+    if vyshli:
+        rez["vyshli_iz_kontrolya"] = sorted(vyshli)
+        rez["zamechaniya"].append("из сравнения вышли, их самих правили внутри окон: %s; контрольных осталось %d" % (
+            ", ".join("%s (%s, %s)" % (k, n, d.isoformat()) for k, (n, d) in sorted(vyshli.items())), len(k_k)))
     dyry, korotkie = propuski(fayly_ryada, k_p | k_k, okno["do"], okno["posle"])
     if dyry:
         rez.update(kod="net_dannyh", prichina="в ряду нет дней %s: неизвестно, а не ноль. Догрузить: %s" % (
@@ -280,6 +300,11 @@ def zapusk(a):
         if faily:
             dannye[pk] = zagruzit(faily, a.brend)
 
+    vykladki = {}  # все выкладки журнала, ремонт тоже: по ним видно, какую контрольную страницу правили
+    for s in sost:
+        for u in s["adresa"] if s["vylozheno"] else ():
+            vykladki.setdefault(tablicy.klyuch_adresa(u), []).append((s["nomer"], s["vylozheno"], s["robot"]))
+
     pakety, ne_vnesli = {}, {}
     for p, s in zip(pravki, sost):
         if not s["paket"] or s["bez_zamera"]:
@@ -314,6 +339,7 @@ def zapusk(a):
         vnesli = {tablicy.klyuch_adresa(u) for _, s in z["pravki"] for u in s["adresa"]}
         z["klyuchi"] = {tablicy.klyuch_adresa(u) for u in z["stranicy"]} - (ne_vnesli.get(z["nomer"], set()) - vnesli)
         z["kontrol_klyuchi"] = {tablicy.klyuch_adresa(u) for u in z["kontrol"]} - z["klyuchi"]
+        z["kontrol_pravki"] = {k: vykladki[k] for k in z["kontrol_klyuchi"] if k in vykladki}
 
     bez_paketa = [{"nomer": s["nomer"], "stranica": s["stranica"], "vylozheno": s["vylozheno"]}
                   for p, s in zip(pravki, sost)

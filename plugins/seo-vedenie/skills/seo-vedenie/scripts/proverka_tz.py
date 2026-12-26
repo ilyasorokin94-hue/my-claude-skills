@@ -15,7 +15,8 @@
 5. Окна: две правки на одну страницу или на одну группу запросов и
    поисковик в одном окне (в этом ТЗ, кроме правок одного пакета, или
    против открытого окна в журнале); правка страницы пакета до даты
-   открытия; правка контрольной страницы открытого пакета.
+   открытия. Правка контрольной страницы открытого пакета: флаг, на
+   маленьком сайте очередь услуг суда не ждёт.
 6. Топ-5: на странице топ-5 нельзя менять title, H1, адрес и
    переписывать существующий текст; можно добавить блок ниже первого
    экрана, обновить факты («Тип и срок: факты») и чинить (ремонт).
@@ -196,7 +197,9 @@ def proverit_punkt(punkt, pravka, ctx):
             if not (paket and paket == moy_paket):
                 konflikty.append("страница в открытом окне: %s" % metka)
         if klyuch in ctx["kontrol"]:
-            konflikty.append("контрольная страница открытого пакета %s" % ctx["kontrol"][klyuch])
+            g.append(_g(FLAG, "контроль", "с этой страницей сравнивают пакет %s. Маленький сайт: очередь не ждёт, "
+                        "берём, суд сам перестанет с ней сравнивать. Сайт больше: возьми другую услугу или "
+                        "дождись суда" % ctx["kontrol"][klyuch]))
         gr = gruppa(pravka)
         if gr:
             for pk in gr[1]:
@@ -288,14 +291,16 @@ def main(argv=None):
     ap.add_argument("tz", help="seo/razbory/ГГГГ-ММ-ДД/tz.md")
     ap.add_argument("--zhurnal", help="журнал правок (по умолчанию seo/zhurnal-pravok.md рядом с razbory/)")
     ap.add_argument("--top5", help="страницы топ-5: таблица с позицией или список адресов")
-    ap.add_argument("--fakty", help="факты клиники для проверки чисел (seo/fakty-kliniki.yaml)")
+    ap.add_argument("--fakty", help="факты клиники для проверки чисел (по умолчанию seo/fakty-kliniki.yaml рядом с razbory/)")
     ap.add_argument("--stop-list", help="стоп-лист клиники: слово или фраза в строке")
     ap.add_argument("--segodnya", help="дата ГГГГ-ММ-ДД (по умолчанию дата папки ТЗ или сегодня)")
     ap.add_argument("--json", action="store_true")
     a = ap.parse_args(argv)
     put_tz = Path(a.tz)
     segodnya = tablicy.data_iz(a.segodnya) if a.segodnya else (tablicy.data_iz(put_tz.parent.name) or date.today())
-    put_zh = Path(a.zhurnal) if a.zhurnal else put_tz.resolve().parent.parent.parent / "zhurnal-pravok.md"
+    seo = put_tz.resolve().parent.parent.parent
+    put_zh = Path(a.zhurnal) if a.zhurnal else seo / "zhurnal-pravok.md"
+    put_f = Path(a.fakty) if a.fakty else seo / "fakty-kliniki.yaml"
     pravki, _ = sroki_zamerov.razobrat_vse(put_zh.read_text(encoding="utf-8")) if put_zh.exists() else ([], {})
     sost = [sroki_zamerov.sostoyanie(p, segodnya) for p in pravki]
     punkty = tz_lib.razobrat(put_tz.read_text(encoding="utf-8"))
@@ -304,7 +309,7 @@ def main(argv=None):
     na_zamere, gruppy, kontrol = otkrytye_okna(pravki, sost, segodnya, svoi)
     ctx = {"segodnya": segodnya, "na_zamere": na_zamere, "gruppy": gruppy, "kontrol": kontrol,
            "top5": tablicy.top5(a.top5) if a.top5 else None, "punkty": punkty, "pravki": po_nomeru,
-           "fakty": Path(a.fakty).read_text(encoding="utf-8") if a.fakty else None,
+           "fakty": put_f.read_text(encoding="utf-8") if a.fakty or put_f.exists() else None,
            "stop": [s.strip() for s in Path(a.stop_list).read_text(encoding="utf-8").splitlines()
                     if s.strip() and not s.startswith("#")] if a.stop_list else []}
     rez = []
