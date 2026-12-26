@@ -120,6 +120,23 @@ class PerfTests(unittest.TestCase):
         with open(os.path.join(tmp, files[0])) as fh:
             self.assertIn("nonbrand", fh.read())
 
+    def test_papka_i_otbor_v_imeni_fayla(self):
+        """Выборка по разделу не затирает общую выгрузку, а --papka кладёт таблицы в базу клиники."""
+        rows = {"rows": [{"keys": ["виниры"], "clicks": 1, "impressions": 80, "ctr": 0.01, "position": 9}]}
+        kesh, papka = tempfile.mkdtemp(), os.path.join(tempfile.mkdtemp(), "vygruzka")
+        with mock.patch.object(gsc, "gsc", return_value=rows), no_network(), \
+                mock.patch.object(gsc, "CACHE_DIR", kesh), \
+                mock.patch.object(gsc, "resolve_site", return_value="sc-domain:x.ru"):
+            for dop in ([], ["--page-contains", "/uslugi/"], ["--page-contains", "/ceny/"],
+                        ["--query-contains", "виниры"], ["--query-contains", "брекеты"], ["--device", "mobile"]):
+                with redirect_stdout(io.StringIO()):
+                    gsc.main(["quickwins", "--site", "x.ru", "--papka", papka] + dop)
+            self.assertEqual(len(os.listdir(papka)), 6)
+            self.assertEqual([f for f in os.listdir(kesh) if f.endswith(".tsv")], [])
+            with redirect_stdout(io.StringIO()):
+                gsc.main(["quickwins", "--site", "x.ru"])
+        self.assertEqual(len([f for f in os.listdir(kesh) if f.endswith(".tsv")]), 1)
+
     def test_quickwins_filters_positions_and_brand(self):
         rows = {"rows": [
             {"keys": ["ромашка"], "clicks": 0, "impressions": 50, "ctr": 0, "position": 5},

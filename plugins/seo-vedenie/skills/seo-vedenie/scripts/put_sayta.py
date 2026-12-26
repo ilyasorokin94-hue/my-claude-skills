@@ -620,6 +620,9 @@ def k_zachest(d, a):
         raise OshibkaPuti("в этом пути нет шагов, которые зачитываются из пути Яндекса")
     shapka, ryady = prochitat_i_proverit(d, a.put)
     ch = istochnik()
+    if not Path(a.iz).exists():
+        raise OshibkaPuti("в --iz нет файла %s: нужен готовый путь Яндекса этой клиники, <база клиники>/seo/put.tsv. "
+                          "Проверьте адрес, новый не заводите" % a.iz)
     shapka_ch, chuzhie = prochitat_i_proverit(ch, a.iz)
     if shapka.get("сайт") and shapka_ch.get("сайт") and shapka["сайт"].lower() != shapka_ch["сайт"].lower():
         raise OshibkaPuti("разные сайты: «%s» и «%s»" % (shapka["сайт"], shapka_ch["сайт"]))

@@ -58,7 +58,7 @@ description: |
 
 ## С чего начать: команды, потом чтение
 
-Запуск из папки скилла. `ПУТЬ` это `seo/google/put-google.tsv` в базе клиники, `gsc.py` лежит в скилле `google-search-console`, `proverka_tz.py` и `proverka_teksta.py` в `seo-vedenie` (все в папках `scripts`).
+Запуск из папки скилла. `ПУТЬ` это `<база клиники>/seo/google/put-google.tsv`, `gsc.py` лежит в скилле `google-search-console`, `proverka_tz.py` и `proverka_teksta.py` в `seo-vedenie` (все в папках `scripts`).
 
 ```bash
 python3 scripts/put_google.py gde ПУТЬ              # где сайт и что дальше

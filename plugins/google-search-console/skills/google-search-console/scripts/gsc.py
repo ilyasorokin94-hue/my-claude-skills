@@ -28,12 +28,13 @@ the X-Goog-Api-Key header. If it is not set, the request goes without a key, so
 a network secret of the environment (header X-Goog-Api-Key on
 pagespeedonline.googleapis.com / chromeuxreport.googleapis.com) can supply it.
 
-Output: at most ~30 lines to stdout, full tables as TSV in ../cache/.
+Output: at most ~30 lines to stdout, full tables as TSV in ../cache/ or --papka.
 """
 from __future__ import annotations
 
 import argparse
 import base64
+import hashlib
 import json
 import os
 import re
@@ -54,6 +55,7 @@ import sobytiya  # noqa: E402
 
 SKILL_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 CACHE_DIR = os.path.join(SKILL_DIR, "cache")
+PAPKA = None  # --papka: таблицы клиники кладём в её базу, а не в общий кеш
 CONFIG_DIR = os.path.join(SKILL_DIR, "config")
 
 TOKEN_URI = "https://oauth2.googleapis.com/token"
@@ -270,9 +272,25 @@ def slug(text: str) -> str:
     return re.sub(r"[^a-zA-Z0-9.-]+", "_", text).strip("_")[:80]
 
 
+def filtry(args) -> str:
+    """Хвост имени файла: выборка по разделу или телефонам не затирает выгрузку по всему сайту."""
+    chasti = []
+    for klyuch, metka in (("country", ""), ("device", ""), ("type", ""),
+                          ("page_contains", "str-"), ("query_contains", "zapros-")):
+        v = getattr(args, klyuch, None)
+        if not v or (klyuch == "type" and v == "web"):
+            continue
+        s = slug(v)[:40]
+        if re.search(r"[^\x00-\x7f]", v) or not s:
+            s = (s + "-" if s else "") + hashlib.md5(v.encode("utf-8")).hexdigest()[:6]
+        chasti.append(metka + s)
+    return "".join("_" + c for c in chasti)
+
+
 def write_tsv(name: str, header: list, rows: list) -> str:
-    ensure_cache()
-    path = os.path.join(CACHE_DIR, name)
+    papka = PAPKA or CACHE_DIR
+    os.makedirs(papka, exist_ok=True)
+    path = os.path.join(papka, name)
     with open(path, "w", encoding="utf-8") as fh:
         fh.write("\t".join(header) + "\n")
         for r in rows:
@@ -572,7 +590,7 @@ def cmd_perf(args) -> int:
             h = hidden[line[0]]
             line += [h["kliki"], h["dolya_pokazov"]]
         header += ["hidden_clicks", "hidden_impr%"]
-    name = f"perf_{slug(site)}_{'-'.join(dims) or 'total'}_{start}_{end}.tsv"
+    name = f"perf_{slug(site)}_{'-'.join(dims) or 'total'}_{start}_{end}{filtry(args)}.tsv"
     path = write_tsv(name, header, out)
     c, i, ctr, pos = fmt_row(tot)
     print(f"{site}  {start}..{end}  ({args.type}{', ' + args.country if args.country else ''})")
@@ -707,7 +725,7 @@ def cmd_ai(args) -> int:
     header = [args.by, "clicks", "impressions", "ai_clicks", "ai_impr", "ai_share%"]
     header += ["verdict"] if judged else []
     header += ["ai_impr_delta"] if with_delta else []
-    path = write_tsv(f"ai_{slug(site)}_{args.by}_{start}_{end}.tsv", header, out)
+    path = write_tsv(f"ai_{slug(site)}_{args.by}_{start}_{end}{filtry(args)}.tsv", header, out)
     if anchors:
         print(f"Без строк с якорем (#раздел): {anchors}, их показы уже посчитаны у самой страницы")
     warn_events(prev, (start, end), {"ai"}, args.country)
@@ -774,7 +792,7 @@ def cmd_why(args) -> int:
         out.append([url, c1, c2, c2 - c1, i1, i2, "шум" if razbor.shum(c1, c2)["eto_shum"] else "сдвиг"])
     out.sort(key=lambda x: (-abs(x[3]), -abs(x[5] - x[4]), x[0]))
     header = ["page", "clicks_prev", "clicks", "clicks_delta", "impr_prev", "impr", "noise"]
-    path = write_tsv(f"why_{slug(site)}_{start}_{end}.tsv", header, out)
+    path = write_tsv(f"why_{slug(site)}_{start}_{end}{filtry(args)}.tsv", header, out)
     if out:
         print("Страницы с самым большим сдвигом:")
         print_table(header, out, min(args.limit, 8))
@@ -820,7 +838,7 @@ def cmd_trend(args) -> int:
     print(f"{site}  {ru(start)}–{ru(end)}, недель: {args.weeks}, смотрим на {'клики' if metric == 1 else 'показы'}"
           f"{', ' + args.country if args.country else ''}")
     header = ["week_from", "clicks", "impressions", "ctr%", "position", "google"]
-    path = write_tsv(f"trend_{slug(site)}_{start}_{end}.tsv", header, out)
+    path = write_tsv(f"trend_{slug(site)}_{start}_{end}{filtry(args)}.tsv", header, out)
     print_table(header, out, STDOUT_ROWS)
     print(f"ФОРМА: {razbor.FORMA[shape['vid']]}")
     if shape["vid"] in ("stupen", "neyasno", "polog"):
@@ -897,7 +915,7 @@ def cmd_quickwins(args) -> int:
         out.append(list(r["keys"]) + [c, i, ctr, pos])
     out.sort(key=lambda x: -x[len(dims) + 1])
     header = dims + ["clicks", "impressions", "ctr%", "position"]
-    path = write_tsv(f"quickwins_{slug(site)}_{args.by}_{start}_{end}.tsv", header, out)
+    path = write_tsv(f"quickwins_{slug(site)}_{args.by}_{start}_{end}{filtry(args)}.tsv", header, out)
     print(f"{site}  {start}..{end}: позиции {args.min_pos}-{args.max_pos}, показов ≥ {args.min_impr}"
           f"{', без бренда' if brand else ''}: {len(out)}")
     if start < CLEAN_START:
@@ -1109,12 +1127,16 @@ def add_period(p):
 
 
 def main(argv=None) -> int:
+    global PAPKA
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    kuda = argparse.ArgumentParser(add_help=False)
+    kuda.add_argument("--papka", help="куда положить полную таблицу, например <база клиники>/seo/google/"
+                                      "vygruzka-ГГГГ-ММ-ДД (по умолчанию общий cache/ скилла)")
     sub = ap.add_subparsers(dest="cmd", required=True)
     sub.add_parser("doctor")
     p = sub.add_parser("sites")
     p.add_argument("--refresh", action="store_true")
-    p = sub.add_parser("perf")
+    p = sub.add_parser("perf", parents=[kuda])
     p.add_argument("--site", required=True)
     p.add_argument("--dims", default="query", help="query,page,date,device,country через запятую")
     p.add_argument("--compare", action="store_true", help="сравнить с прошлым периодом той же длины")
@@ -1122,22 +1144,22 @@ def main(argv=None) -> int:
     p.add_argument("--google-brand", action="store_true", help="деление Google «с названием / без» одной строкой")
     p.add_argument("--hidden", action="store_true", help="с --dims page: сколько кликов со скрытым запросом")
     add_period(p)
-    p = sub.add_parser("ai")
+    p = sub.add_parser("ai", parents=[kuda])
     p.add_argument("--site", required=True)
     p.add_argument("--by", default="page", choices=["page", "section", "date", "country", "device"])
     p.add_argument("--compare", action="store_true", help="сравнить с прошлым отрезком той же длины")
     add_period(p)
-    p = sub.add_parser("why")
+    p = sub.add_parser("why", parents=[kuda])
     p.add_argument("--site", required=True)
     add_period(p)
-    p = sub.add_parser("trend")
+    p = sub.add_parser("trend", parents=[kuda])
     p.add_argument("--site", required=True)
     p.add_argument("--weeks", type=int, default=16)
     p.add_argument("--metric", default="clicks", choices=["clicks", "impressions"])
     add_period(p)
     p = sub.add_parser("events")
     p.add_argument("--days", type=int, default=180)
-    p = sub.add_parser("quickwins")
+    p = sub.add_parser("quickwins", parents=[kuda])
     p.add_argument("--site", required=True)
     p.add_argument("--by", default="query", choices=["query", "page", "query-page"])
     p.add_argument("--min-pos", type=float, default=4)
@@ -1146,7 +1168,7 @@ def main(argv=None) -> int:
     p.add_argument("--brand", help="regex бренда: такие запросы исключить")
     add_period(p)
     p.set_defaults(days=90)
-    p = sub.add_parser("inspect")
+    p = sub.add_parser("inspect", parents=[kuda])
     p.add_argument("--site", required=True)
     p.add_argument("urls", nargs="*")
     p.add_argument("--file")
@@ -1155,7 +1177,7 @@ def main(argv=None) -> int:
     p = sub.add_parser("sitemaps")
     p.add_argument("--site", required=True)
     p.add_argument("--submit", help="URL sitemap для отправки (нужен «Полный доступ»)")
-    p = sub.add_parser("psi")
+    p = sub.add_parser("psi", parents=[kuda])
     p.add_argument("urls", nargs="+")
     p.add_argument("--strategy", default="mobile", choices=["mobile", "desktop", "both"])
     p = sub.add_parser("crux")
@@ -1164,6 +1186,7 @@ def main(argv=None) -> int:
     g.add_argument("--url")
     p.add_argument("--form-factor", default="phone", choices=["phone", "desktop", "tablet"])
     args = ap.parse_args(argv)
+    PAPKA = getattr(args, "papka", None)
     handler = globals()["cmd_" + args.cmd]
     try:
         return handler(args)

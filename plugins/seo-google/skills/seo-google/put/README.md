@@ -35,12 +35,12 @@
 
 ## Команды
 
-Запуск из папки скилла, `ПУТЬ` это `seo/google/put-google.tsv` в базе клиники.
+Запуск из папки скилла, `БАЗА` это полный адрес папки клиники, `ПУТЬ` это `БАЗА/seo/google/put-google.tsv`.
 
 | Когда | Команда |
 |---|---|
 | Завести путь | `python3 scripts/put_google.py nachat ПУТЬ --sayt "Клиника"` |
-| Засчитать сделанное для Яндекса | `python3 scripts/put_google.py zachest ПУТЬ --iz seo/put.tsv` |
+| Засчитать сделанное для Яндекса | `python3 scripts/put_google.py zachest ПУТЬ --iz БАЗА/seo/put.tsv` |
 | Добавить услугу круга | `python3 scripts/put_google.py napravlenie ПУТЬ "Имплантация"` |
 | Что дальше | `python3 scripts/put_google.py gde ПУТЬ` |
 | Закрыть шаг | `python3 scripts/put_google.py otmetit ПУТЬ 1.2 --status готово --dokazatelstvo "…"` |
