@@ -172,6 +172,19 @@ class Zapusk(unittest.TestCase):
         kod, tekst, _, _ = self.zapusk([("https://%s.ru/implantaciya/" % c, "Google", "") for c in "bcd"], otvety)
         self.assertEqual(2, kod, tekst)
 
+    def test_korotkaya_nasha_stranica_chitaetsya(self):
+        korotkaya = ("<html><head><title>Имплантация</title></head><body><main><h1>Имплантация зубов</h1>"
+                     "<p>Ставим импланты взрослым после снимка и осмотра хирурга. Цена от 20 000 ₽, коронка отдельно. "
+                     "Операция проходит под анестезией, коронку ставим через несколько месяцев. "
+                     "На приёме врач составит план лечения, назовёт сроки и полную стоимость.</p></main></body></html>")
+        stroki = [("https://%s.ru/implantaciya/" % c, "Google", "") for c in "bcd"]
+        otvety = {"https://%s.ru/implantaciya/" % c: otvet(200, SOSED) for c in "bcd"}
+        kod, tekst, _, _ = self.zapusk(stroki, {**otvety, "https://a.ru/implantaciya/": otvet(200, korotkaya)})
+        self.assertEqual(0, kod, tekst)
+        kapcha = "<html><head><title>Проверка</title></head><body><p>Подтвердите, что вы не робот</p><script>x()</script></body></html>"
+        kod, tekst, _, _ = self.zapusk(stroki, {**otvety, "https://a.ru/implantaciya/": otvet(200, kapcha)})
+        self.assertEqual(2, kod, tekst)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -237,6 +237,14 @@ class Stranica(unittest.TestCase):
         self.assertEqual(kod, 3)
         self.assertIn("в исходном коде всего 0 слов", tekst)
 
+    def test_korotkaya_stranica_ne_polomka(self):
+        html = STRANICA % ("", "<p>Тестовск, улица Примерная, дом пять. Работаем каждый день, парковка во дворе.</p>")
+        for kod_stranicy, nado in ((html, 0), (html.replace("</body>", '<script src="/schetchik.js"></script></body>'), 0),
+                                   (html.replace("<body>", '<body><div id="root">').replace("</body>", "</div></body>"), 3)):
+            kod, tekst, _ = pusk(Sayt(stranica=otvet(200, kod_stranicy)))
+            self.assertEqual(kod, nado, tekst)
+            self.assertIn("коротко," if nado == 0 else "в исходном коде всего", tekst)
+
     def test_est(self):
         kod, tekst, _ = pusk(Sayt(), "--est", "35000 ₽", "--est", "Иванов")
         self.assertEqual(kod, 3)

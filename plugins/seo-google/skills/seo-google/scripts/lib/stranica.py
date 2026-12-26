@@ -21,6 +21,13 @@ METKA = "\x02"      # начало заголовка в потоке текст
 KLASS_OBOLOCHKI = re.compile(
     r"(^|[\s_-])(menu|nav|navbar|footer|header|sidebar|breadcrumbs?|cookie|popup|modal|topbar|submenu|"
     r"offcanvas|mobile-menu)([\s_-]|$)")
+MALO_SLOV = 150     # меньше: страница короткая или текст рисуют скрипты
+PUSTO_SLOV = 20     # меньше двадцати слов вместе с меню, и есть скрипты: почти точно пустая оболочка
+SBORKA = re.compile(           # сборка на скриптах: текст появляется только в браузере
+    r"""<(?:div|main|section|app-root)[^>]*\bid\s*=\s*["']?(?:root|app|__next|__nuxt|q-app)\b|__NEXT_DATA__|<app-root|\bng-app\b""", re.I)
+ZAGLUSHKA = re.compile(
+    r"just a moment|attention required|ddos-guard|captcha|капч|я не робот|проверка браузера|проверяем ваш браузер|"
+    r"checking your browser|access denied|доступ (?:запрещ|ограничен)|включите javascript и cookies", re.I)
 VIDEO = re.compile(r"youtube|youtu\.be|rutube|vk\.com/video|vkvideo|vimeo|kinescope|dzen", re.I)
 VOPROS = re.compile(r"^(как|что|почему|зачем|сколько|когда|какие|какой|какая|какое|можно ли|нужно ли|больно ли|"
                     r"кому|кто|чем|где|куда)\b", re.I)
@@ -208,6 +215,18 @@ def zaprety(spiski):
                     elif n > 0 and (rez["max_snippet"] is None or n < rez["max_snippet"]):
                         rez["max_snippet"] = n
     return rez
+
+
+def risuyut_skripty(html, slov_vsego):
+    """Мало слов само по себе не поломка: контакты и короткая услуга тоже короткие."""
+    if slov_vsego >= MALO_SLOV:
+        return False
+    return bool(SBORKA.search(html)) or (slov_vsego < PUSTO_SLOV and "<script" in html.lower())
+
+
+def zaglushka(html, slov_vsego):
+    """Страница проверки вместо содержания: ответ защиты с кодом 200 или 403."""
+    return slov_vsego < MALO_SLOV * 2 and bool(ZAGLUSHKA.search(html[:20000]))
 
 
 def razobrat(html):

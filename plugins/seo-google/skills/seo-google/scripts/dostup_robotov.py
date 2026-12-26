@@ -48,13 +48,10 @@ DA, NET, NEIZV = "да", "нет", "не проверено"
 KRASNOE, ZHELTOE, SVEDENIE = "мешает", "проверить", "сведение"
 POLYA = ["adres", "proverka", "robot", "naznachenie", "itog", "podrobno"]
 GOOGLE_HTML = 2 * 1024 * 1024      # Googlebot берёт первые 2 МБ несжатого HTML
-MALO_SLOV = 150                    # меньше слов в исходном коде: похоже на пустую оболочку
+MALO_SLOV = st.MALO_SLOV           # меньше слов в исходном коде: короткая страница или пустая оболочка
 DOLYA_TEKSTA = 0.7                 # робот получил меньше 70 % текста браузера: ответ другой
 KOROTKIY_SNIPPET = 160
 KART_NE_BOLSHE = 6
-ZAGLUSHKA = re.compile(
-    r"just a moment|attention required|ddos-guard|captcha|капч|я не робот|проверка браузера|проверяем ваш браузер|"
-    r"checking your browser|access denied|доступ (?:запрещ|ограничен)|включите javascript и cookies", re.I)
 
 
 class Itog:
@@ -223,8 +220,7 @@ def proverit_resursy(url, s, robots, itog):
 
 def zaglushka(o, slov):
     """Страница проверки вместо содержания: ответ защиты с кодом 200 или 403."""
-    kusok = zg.raskodirovat(o.telo[:20000], o.zagolovki)
-    return bool(ZAGLUSHKA.search(kusok)) and slov < MALO_SLOV * 2
+    return st.zaglushka(zg.raskodirovat(o.telo[:20000], o.zagolovki), slov)
 
 
 def proverit_imya(url, r, obychnaya, otkryt):
@@ -414,12 +410,15 @@ def normalizovat_tekst(t):
 
 def proverit_tekst(url, o, s, itog, est):
     cen = st.ceny(s["ves_tekst"])
-    pusto = s["slov_vsego"] < MALO_SLOV
+    pusto = st.risuyut_skripty(zg.raskodirovat(o.telo, o.zagolovki), s["slov_vsego"])
     itog.stroka(url, "текст без скриптов", NET if pusto else DA, "%d слов, H1 «%s», цен %d" % (
         s["slov_vsego"], (s["h1"][0] if s["h1"] else "нет")[:80], len(cen)))
     if pusto:
         itog.pomeha(KRASNOE, "%s: в исходном коде всего %d слов" % (put(url), s["slov_vsego"]),
                     "отдавать текст сразу с сервера: нейросети скрипты обычно не выполняют")
+    elif s["slov_vsego"] < MALO_SLOV:
+        itog.pomeha(SVEDENIE, "%s: коротко, %d слов" % (put(url), s["slov_vsego"]),
+                    "сверить с экраном: если там текста больше, его подставляет скрипт")
     if not s["h1"]:
         itog.pomeha(ZHELTOE, "%s: нет H1" % put(url), "поставить один H1 с названием услуги")
     vidimoe = normalizovat_tekst(s["ves_tekst"])

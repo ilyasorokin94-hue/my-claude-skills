@@ -44,7 +44,7 @@ from lib import stranica as st  # noqa: E402
 from lib.tipy import tip_stranicy  # noqa: E402
 from lib import zagruzka as zg  # noqa: E402
 
-MALO_SLOV = 150          # меньше слов в исходном коде: страницу рисуют скрипты или это заглушка
+PUSTO_SLOV = 30          # меньше слов в самом тексте: сравнивать нечего
 MALO_SAYTOV = 3          # на меньшем числе сайтов выводов нет
 BOLSHINSTVO = 0.6
 MALO_CHISLO = 0.6        # число заметно меньше обычного: до 60 % от середины
@@ -237,8 +237,13 @@ def otkryt_stranicu(url, fayl, otkryt, goroda, papka=None):
             return x
         html = zg.raskodirovat(o.telo, o.zagolovki)
     d = st.razobrat(html)
-    if d["slov"] < MALO_SLOV:
-        x["pochemu"] = "в исходном коде %d слов: текст рисуют скрипты или это заглушка" % d["slov"]
+    if st.risuyut_skripty(html, d["slov_vsego"]):
+        x["pochemu"] = "в исходном коде %d слов: текст рисуют скрипты" % d["slov_vsego"]
+    elif st.zaglushka(html, d["slov_vsego"]):
+        x["pochemu"] = "вместо страницы проверка браузера"
+    elif d["slov"] < PUSTO_SLOV:
+        x["pochemu"] = "на странице всего %d слов текста, сравнивать нечего" % d["slov"]
+    if x["pochemu"]:
         return x
     x["d"], x["p"] = d, priznaki(d, goroda)
     x["kuski"] = [(z, t, set(sl.osnovy(z + " " + t))) for z, t in kuski(d)]
