@@ -22,10 +22,10 @@
 (|z| ≥ 2) считаем сигналом, внутри него «не отличить от шума».
 
 Из командной строки (разбор может звать без своего кода):
-  python scripts/lib/zamer.py shum 25 35
-  python scripts/lib/zamer.py sud --paket-kliki 60 95 --kontrol-kliki 300 310 --kontrol-stranic 4
-  python scripts/lib/zamer.py sroki --robot 2026-12-05 --tip "ссылки" --vylozheno 2026-12-01
-  python scripts/lib/zamer.py okna --robot 2026-12-05 --vylozheno 2026-12-01
+  python3 scripts/lib/zamer.py shum 25 35
+  python3 scripts/lib/zamer.py sud --paket-kliki 60 95 --kontrol-kliki 300 310 --kontrol-stranic 4
+  python3 scripts/lib/zamer.py sroki --robot 2026-12-05 --tip "ссылки" --vylozheno 2026-12-01
+  python3 scripts/lib/zamer.py okna --robot 2026-12-05 --vylozheno 2026-12-01
 Ключ --json печатает результат для других скриптов.
 """
 import argparse
@@ -40,6 +40,7 @@ MIN_SUMMA_SHUM = 10         # «до + после» меньше 10 кликов
 POROG_POKAZOV_OBEKTA = 50   # запрос или страница меньше 50 показов за 28 дней: шум
 POROG_KLIKOV_PAKETA = 100   # пакет судим по кликам от 100 кликов «до + после»
 POROG_POKAZOV_PAKETA = 1000  # иначе по показам от 1 000 «до + после», иначе «мало данных»
+MIN_KLIKOV_OKNA = 100       # для слова «помогло»: столько переходов нужно в каждом окне
 MIN_KONTROL = 3             # контрольных страниц того же шаблона не меньше
 OKNO = 28                   # дней в окне суда
 OTKRYTA_CHEREZ = 28         # страница пакета открыта через 28 дней от «робот увидел»
@@ -53,10 +54,14 @@ NAZNACHENIE = {
     14: "поломка: робот увидел, ничего не сломалось",
     28: "суд: позиция и показы группы",
     56: "клики и заявки",
-    90: "ссылки и перелинковка",
+    90: "ссылки и перелинковка; статья: места, посетители, ушли на услугу",
+    180: "статья: вошла ли в первую десятку",
 }
 
-# Тип правки -> какие замеры нужны (T5-07, H-08). D+14 есть у каждой правки.
+# Тип правки -> какие замеры нужны (T5-07, H-08). D+14 есть у каждой правки, кроме статьи:
+# её смотрят на 28-й, 90-й и 180-й день (put/stati.md, раздел «Замер и уход»).
+STATYA = re.compile(r"\bстать[яеиюё]\w*", re.I)
+SROKI_STATI = (28, 90, 180)
 TIPY_PRAVOK = (
     ("ссылки", re.compile(r"ссылк|перелинк", re.I), (14, 28, 56, 90)),
     ("контент", re.compile(r"контент|текст|блок|нов\w*\s+страниц", re.I), (14, 28, 56)),
@@ -243,8 +248,25 @@ def sud_paketa(paket, kontrol, kontrol_stranic, placebo=None, sobytiya=()):
             _vyvod(rez, "shum", "пакет: %s; против контроля: %s" % (rez["paket"]["prichina"], rez["did"]["prichina"]))
         else:
             _vyvod(rez, rez["did"]["kod"], rez["did"]["prichina"])
+    if rez["kod"] == "rost":
+        malo = _malo_dlya_pomoglo(paket)
+        if malo:
+            rez["zamechaniya"].append(malo)
     rez["itog_zhurnala"] = ITOG_ZHURNALA[rez["kod"]]
     return rez
+
+
+def _malo_dlya_pomoglo(paket):
+    """Рост есть, но людей мало: словом «помогло» его ещё не называем."""
+    kliki = [paket[okno].get("kliki") for okno in ("do", "posle")]
+    if None not in kliki and min(kliki) >= MIN_KLIKOV_OKNA:
+        return ""
+    skolko = ("переходы неизвестны" if None in kliki
+              else "сейчас %d и %d" % (kliki[0], kliki[1]))
+    return ("для слова «помогло» мало людей: нужно по %d переходов в каждом окне, %s; "
+            "пишем «рано судить» и ждём следующий замер, а на последнем сроке «не видно» "
+            "(правку оставляем, если она полезна пациенту)"
+            % (MIN_KLIKOV_OKNA, skolko))
 
 
 def okna(nachalo, dney=OKNO, vylozheno=None):
@@ -275,11 +297,14 @@ def okno_placebo(okno):
 def sroki_po_tipu(tekst):
     """Поле «Тип и срок» -> (кортеж дней D+N, название типа).
 
-    Явные «D+N» в поле главнее типа. D+14 (проверка поломки) есть всегда.
+    Явные «D+N» в поле главнее типа. D+14 (проверка поломки) есть всегда,
+    кроме статьи: у неё свои дни 28, 90 и 180, поле начинается со слова «статья».
     Пустое или непонятное поле: D+14, D+28, D+56, как в журналах 1.x.
     """
     tekst = tekst or ""
     yavnye = {int(n) for n in re.findall(r"D\s*\+\s*(\d{1,3})", tekst, re.I)}
+    if STATYA.match(tekst.strip()):     # «ссылки из статьи» остаются ссылками
+        return tuple(sorted(yavnye)) or SROKI_STATI, "статья"
     if yavnye:
         return tuple(sorted(yavnye | {14})), "по полю"
     dni, tipy = set(), []

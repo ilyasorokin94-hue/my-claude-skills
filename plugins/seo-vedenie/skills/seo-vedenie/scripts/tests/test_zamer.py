@@ -93,6 +93,18 @@ class RaznostRaznostey(unittest.TestCase):
         r = zamer.sud_paketa(okno(100, 125), okno(300, 280), 4)
         self.assertEqual(r["kod"], "shum")
 
+    def test_slovo_pomoglo_trebuet_sta_perehodov_v_okne(self):
+        r = zamer.sud_paketa(okno(40, 75), okno(300, 310), 4)
+        self.assertEqual(r["kod"], "rost")
+        malo = [z for z in r["zamechaniya"] if "для слова «помогло» мало людей" in z]
+        self.assertEqual(len(malo), 1, r["zamechaniya"])
+        self.assertIn("сейчас 40 и 75", malo[0])
+        r = zamer.sud_paketa(okno(20, 30, 900, 1300), okno(50, 52, 3000, 3100), 3)
+        self.assertTrue(any("сейчас 20 и 30" in z for z in r["zamechaniya"]), r["zamechaniya"])
+        r = zamer.sud_paketa(okno(100, 150), okno(300, 310), 4)
+        self.assertEqual(r["kod"], "rost")
+        self.assertFalse(any("помогло" in z for z in r["zamechaniya"]), r["zamechaniya"])
+
     def test_sud_poziciya_tolko_spravka(self):
         p = okno(60, 95)
         k = okno(300, 310)
@@ -128,6 +140,10 @@ class OknaISroki(unittest.TestCase):
         self.assertEqual(zamer.sroki_po_tipu("")[0], (14, 28, 56))
         self.assertEqual(zamer.sroki_po_tipu("контент, D+28 и D+56")[0], (14, 28, 56))
         self.assertEqual(zamer.sroki_po_tipu("контент и ссылки")[0], (14, 28, 56, 90))
+        self.assertEqual(zamer.sroki_po_tipu("статья"), ((28, 90, 180), "статья"))
+        self.assertEqual(zamer.sroki_po_tipu("Статья (D+28, D+90)")[0], (28, 90))
+        self.assertEqual(zamer.sroki_po_tipu("ссылки из статьи")[0], (14, 28, 56, 90))
+        self.assertEqual(sorted(zamer.sroki(date(2026, 1, 1), "статья").values())[-1], date(2026, 6, 30))
 
     def test_sroki_ot_robota(self):
         r = date(2026, 12, 5)

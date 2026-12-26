@@ -29,8 +29,17 @@ for s in $SKILLS; do
         echo "skip: $s (not found)" >&2
         continue
     fi
+    # Reinstalling must not wipe the keys a person has typed in on this machine.
+    keep=$(umask 077; mktemp -d)
+    for f in .env config.json service-account.json; do
+        if [ -f "$DEST/$s/config/$f" ]; then cp -p "$DEST/$s/config/$f" "$keep/$f"; fi
+    done
     rm -rf "${DEST:?}/$s"
     cp -R "$src" "$DEST/$s"
+    for f in .env config.json service-account.json; do
+        if [ -f "$keep/$f" ]; then mkdir -p "$DEST/$s/config"; cp -p "$keep/$f" "$DEST/$s/config/$f"; fi
+    done
+    rm -rf "$keep"
     echo "installed: $s"
 done
 

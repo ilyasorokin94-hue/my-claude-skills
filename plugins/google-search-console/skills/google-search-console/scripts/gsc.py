@@ -5,6 +5,10 @@ Subcommands:
   doctor     check config, token and access (no secrets printed)
   sites      list Search Console properties of the service account
   perf       search analytics: clicks, impressions, CTR, position
+  ai         clicks and impressions inside Google's AI answers, by page or day
+  why        why clicks changed: impressions, AI answers, CTR, with a noise check
+  trend      weekly curve: step, slope or dip, checked against Google updates
+  events     Google updates and reporting faults that move the numbers by themselves
   quickwins  queries/pages on positions 4-20 with impressions
   inspect    URL Inspection: is the page in Google's index and why not
   sitemaps   sitemaps known to Search Console (submit with --submit)
@@ -24,12 +28,13 @@ the X-Goog-Api-Key header. If it is not set, the request goes without a key, so
 a network secret of the environment (header X-Goog-Api-Key on
 pagespeedonline.googleapis.com / chromeuxreport.googleapis.com) can supply it.
 
-Output: at most ~30 lines to stdout, full tables as TSV in ../cache/.
+Output: at most ~30 lines to stdout, full tables as TSV in ../cache/ or --papka.
 """
 from __future__ import annotations
 
 import argparse
 import base64
+import hashlib
 import json
 import os
 import re
@@ -44,8 +49,13 @@ import urllib.request
 from datetime import date, timedelta
 from xml.etree import ElementTree
 
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import razbor  # noqa: E402
+import sobytiya  # noqa: E402
+
 SKILL_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 CACHE_DIR = os.path.join(SKILL_DIR, "cache")
+PAPKA = None  # --papka: таблицы клиники кладём в её базу, а не в общий кеш
 CONFIG_DIR = os.path.join(SKILL_DIR, "config")
 
 TOKEN_URI = "https://oauth2.googleapis.com/token"
@@ -57,6 +67,13 @@ SCOPE_RO = "https://www.googleapis.com/auth/webmasters.readonly"
 SCOPE_RW = "https://www.googleapis.com/auth/webmasters"
 PLACEHOLDERS = {"", "injected-by-proxy", "changeme", "your_key_here"}
 STDOUT_ROWS = 25
+
+# Ответы нейросетей в Google (AI Overviews, AI Mode): что отдаёт и чего не отдаёт API.
+AI_START = date(2026, 5, 18)
+AI_TYPES = ("web", "webMultimodal", "discover")
+AI_NO_DIMS = {"query", "searchAppearance", "brandedClassification"}
+# До этой даты Google записывал показы, CTR и место с искажением, клики верны.
+CLEAN_START = date(2026, 4, 27)
 
 
 class GscError(Exception):
@@ -255,9 +272,25 @@ def slug(text: str) -> str:
     return re.sub(r"[^a-zA-Z0-9.-]+", "_", text).strip("_")[:80]
 
 
+def filtry(args) -> str:
+    """Хвост имени файла: выборка по разделу или телефонам не затирает выгрузку по всему сайту."""
+    chasti = []
+    for klyuch, metka in (("country", ""), ("device", ""), ("type", ""),
+                          ("page_contains", "str-"), ("query_contains", "zapros-")):
+        v = getattr(args, klyuch, None)
+        if not v or (klyuch == "type" and v == "web"):
+            continue
+        s = slug(v)[:40]
+        if re.search(r"[^\x00-\x7f]", v) or not s:
+            s = (s + "-" if s else "") + hashlib.md5(v.encode("utf-8")).hexdigest()[:6]
+        chasti.append(metka + s)
+    return "".join("_" + c for c in chasti)
+
+
 def write_tsv(name: str, header: list, rows: list) -> str:
-    ensure_cache()
-    path = os.path.join(CACHE_DIR, name)
+    papka = PAPKA or CACHE_DIR
+    os.makedirs(papka, exist_ok=True)
+    path = os.path.join(papka, name)
     with open(path, "w", encoding="utf-8") as fh:
         fh.write("\t".join(header) + "\n")
         for r in rows:
@@ -337,15 +370,27 @@ def date_range(args) -> tuple:
 
 
 def analytics(site: str, start: date, end: date, dims: list, filters: list, args,
-              max_rows: int = 100000) -> list:
+              max_rows: int = 100000, scope: str | None = None, meta: dict | None = None) -> list:
+    """Rows of searchAnalytics.query. scope="generativeAi" keeps only Google's AI answers."""
+    if scope == "generativeAi":
+        if args.type not in AI_TYPES:
+            raise GscError(f"Ответы нейросетей Google считает только для типов {', '.join(AI_TYPES)}")
+        banned = AI_NO_DIMS & (set(dims) | {f["dimension"] for f in filters})
+        if banned:
+            raise GscError(f"По ответам нейросетей Google не отдаёт: {', '.join(sorted(banned))}. "
+                           "Есть страницы, дни, страны и устройства")
     rows, start_row = [], 0
     while True:
         body = {"startDate": start.isoformat(), "endDate": end.isoformat(), "dimensions": dims,
                 "rowLimit": 25000, "startRow": start_row, "type": args.type,
                 "dataState": "all" if getattr(args, "fresh", False) else "final"}
+        if scope:
+            body["scope"] = scope
         if filters:
             body["dimensionFilterGroups"] = [{"groupType": "and", "filters": filters}]
         resp = gsc("POST", f"{GSC_V3}/sites/{site_enc(site)}/searchAnalytics/query", body)
+        if meta is not None:
+            meta.update(resp.get("metadata") or {})
         batch = resp.get("rows", [])
         rows.extend(batch)
         if len(batch) < 25000 or len(rows) >= max_rows:
@@ -366,11 +411,96 @@ def build_filters(args) -> list:
     return f
 
 
-def totals(site, start, end, filters, args) -> dict:
-    rows = analytics(site, start, end, [], filters, args)
+def totals(site, start, end, filters, args, scope: str | None = None) -> dict:
+    rows = analytics(site, start, end, [], filters, args, scope=scope)
     if not rows:
         return {"clicks": 0, "impressions": 0, "ctr": 0.0, "position": 0.0}
     return rows[0]
+
+
+def previous(start: date, end: date) -> tuple:
+    """Такой же отрезок сразу перед этим."""
+    span = (end - start).days + 1
+    return start - timedelta(days=span), start - timedelta(days=1)
+
+
+def pair(row: dict | None) -> tuple:
+    row = row or {}
+    return int(row.get("clicks", 0)), int(row.get("impressions", 0))
+
+
+def by_key(rows: list) -> dict:
+    return {r["keys"][0]: r for r in rows}
+
+
+def ru(d: date) -> str:
+    return d.strftime("%d.%m.%Y")
+
+
+def load_events() -> tuple:
+    """События Google и строка о свежести списка; без сети работаем по списку из файла."""
+    return sobytiya.vse(CACHE_DIR, lambda url: http_json("GET", url, timeout=15, retries=0))
+
+
+def warn_events(prev, cur, topics: set, country: str | None = None, limit: int = 5) -> list:
+    """Печатает, что могло сдвинуть цифры само. prev=None, когда период один."""
+    events, _ = load_events()
+    lines = sobytiya.preduprezhdeniya(events, prev, cur, topics, country)
+    if lines:
+        print("Мешает сравнению:" if prev else "Учесть при чтении:")
+        for line in lines[:limit]:
+            print(f"  - {line}")
+        if len(lines) > limit:
+            print(f"  … ещё {len(lines) - limit}, весь список: gsc.py events")
+    return lines
+
+
+def google_brand(site, start, end, filters, args) -> dict | None:
+    """Деление Google «с названием / без названия». None, если Google его не даёт."""
+    if any(f["dimension"] == "query" for f in filters):
+        return None
+    try:
+        rows = analytics(site, start, end, ["brandedClassification"], filters, args)
+    except GscHttpError as exc:
+        if exc.code == 400:
+            return None
+        raise
+    out = {r["keys"][0]: pair(r) for r in rows if r["keys"][0] in ("BRANDED", "NON_BRANDED")}
+    return out or None
+
+
+def last_full_day(site, end, args) -> date | None:
+    """Последний день, который Google досчитал. Нужен только при --fresh."""
+    meta: dict = {}
+    analytics(site, end - timedelta(days=5), end, ["date"], [], args, meta=meta)
+    first = meta.get("firstIncompleteDate") or meta.get("first_incomplete_date")
+    return date.fromisoformat(first[:10]) - timedelta(days=1) if first else None
+
+
+def po_dannym(site: str, start: date, end: date, args) -> tuple:
+    """Период до последнего дня, который Google уже отдал: пустой хвост иначе выглядит падением."""
+    if getattr(args, "fresh", False):
+        return start, end
+    dni = [r["keys"][0] for r in analytics(site, end - timedelta(days=9), end, ["date"], [], args) if r.get("impressions")]
+    if not dni:
+        vse = [r["keys"][0] for r in analytics(site, date.today() - timedelta(days=485), date.today() - timedelta(days=1),
+                                               ["date"], [], args) if r.get("impressions")]
+        if vse and date.fromisoformat(min(vse)) > end:
+            print(f"Данные этого сайта в Google начинаются с {ru(date.fromisoformat(min(vse)))}: "
+                  "за выбранный период их нет, сравнить не с чем. Это не поломка")
+            return start, end
+        print(f"ВНИМАНИЕ: с {ru(end - timedelta(days=9))} по {ru(end)} у сайта нет ни одного показа. Это обрыв данных или "
+              "закрытый сайт, а не обычное падение: проверить inspect, robots.txt и права на ресурс")
+        return start, end
+    last = date.fromisoformat(max(dni))
+    if last >= end:
+        return start, end
+    if args.end:
+        print(f"ВНИМАНИЕ: Google отдал данные только по {ru(last)}, хвост периода пустой, сдвигу не верить. "
+              f"Повторить с --end {last}")
+        return start, end
+    print(f"Google отдал данные только по {ru(last)}: период сдвинут, чтобы пустые дни не выглядели падением")
+    return start - (end - last), last
 
 
 def fmt_row(r: dict) -> tuple:
@@ -420,14 +550,14 @@ def cmd_sites(args) -> int:
 def cmd_perf(args) -> int:
     site = resolve_site(args.site)
     start, end = date_range(args)
+    start, end = po_dannym(site, start, end, args)
     dims = [d.strip() for d in args.dims.split(",") if d.strip()]
     filters = build_filters(args)
     tot = totals(site, start, end, filters, args)
     rows = analytics(site, start, end, dims, filters, args)
-    prev_map, ptot = {}, None
+    prev_map, ptot, prev = {}, None, None
     if args.compare:
-        span = (end - start).days + 1
-        pend, pstart = start - timedelta(days=1), start - timedelta(days=span)
+        prev = pstart, pend = previous(start, end)
         ptot = totals(site, pstart, pend, filters, args)
         for r in analytics(site, pstart, pend, dims, filters, args):
             prev_map[tuple(r["keys"])] = r
@@ -453,7 +583,20 @@ def cmd_perf(args) -> int:
         header.append("segment")
     if args.compare:
         header += ["clicks_prev", "clicks_delta", "position_prev"]
-    name = f"perf_{slug(site)}_{'-'.join(dims) or 'total'}_{start}_{end}.tsv"
+    if args.hidden:
+        if dims != ["page"]:
+            raise GscError("--hidden работает только с --dims page: скрытое видно как разница между "
+                           "строкой страницы и суммой её запросов")
+        visible: dict = {}
+        for r in analytics(site, start, end, ["page", "query"], filters, args):
+            c, i = visible.get(r["keys"][0], (0, 0))
+            visible[r["keys"][0]] = (c + int(r.get("clicks", 0)), i + int(r.get("impressions", 0)))
+        hidden = razbor.skrytye({x[0]: (x[1], x[2]) for x in out}, visible)
+        for line in out:
+            h = hidden[line[0]]
+            line += [h["kliki"], h["dolya_pokazov"]]
+        header += ["hidden_clicks", "hidden_impr%"]
+    name = f"perf_{slug(site)}_{'-'.join(dims) or 'total'}_{start}_{end}{filtry(args)}.tsv"
     path = write_tsv(name, header, out)
     c, i, ctr, pos = fmt_row(tot)
     print(f"{site}  {start}..{end}  ({args.type}{', ' + args.country if args.country else ''})")
@@ -461,6 +604,25 @@ def cmd_perf(args) -> int:
     if ptot is not None:
         pc, pi, _, ppos = fmt_row(ptot)
         print(f"Прошлый период: клики {pc}, показы {pi}, ср. позиция {ppos}")
+        noise = razbor.shum(pc, c)
+        print(f"Сдвиг кликов {c - pc:+d}, случайный разброс ±{noise['koridor']:g}: "
+              f"{'это шум' if noise['eto_shum'] else 'сдвиг настоящий, причину покажет gsc.py why'}")
+    if args.fresh:
+        full = last_full_day(site, end, args)
+        print(f"Последний досчитанный день: {ru(full)}, дальше цифры ещё вырастут" if full else
+              "Google не отметил недосчитанных дней")
+    if args.brand or args.google_brand:
+        split = google_brand(site, start, end, filters, args)
+        if split:
+            (bk, bp), (nk, np) = split.get("BRANDED", (0, 0)), split.get("NON_BRANDED", (0, 0))
+            print(f"Деление Google: с названием сайта клики {bk}, показы {bp}; без названия клики {nk}, показы {np}")
+        else:
+            print("Google не делит запросы этого сайта на «с названием» и «без»: мало показов или ресурс "
+                  "не верхнего уровня. Верим --brand")
+    if args.hidden and out:
+        hc = sum(x[-2] for x in out)
+        print(f"Запрос скрыт: {hc} кликов из {sum(x[1] for x in out)}. Рост считаем по страницам, "
+              "видимые запросы только подсказка")
     if "query" in dims and c:
         seen = sum(x[len(dims)] for x in out)
         print(f"Клики с видимыми запросами: {seen} из {c} ({round(100 * seen / c)}%), "
@@ -470,8 +632,406 @@ def cmd_perf(args) -> int:
             bi = sum(x[len(dims) + 1] for x in out if x[len(dims) + 4] == "brand")
             print(f"Бренд: клики {bc}, показы {bi}; небрендовые видимые: клики {seen - bc}, "
                   f"показы {sum(x[len(dims) + 1] for x in out) - bi}")
+    topics = {"pokazy", "kliki"} | ({"ctr"} if args.compare else set()) | ({"brend"} if args.brand or args.google_brand else set())
+    warn_events(prev, (start, end), topics | ({"discover"} if args.type == "discover" else set()), args.country)
     print_table(header, out, args.limit)
     print(f"Файл: {path}")
+    return 0
+
+
+# Сдвиг кликов, ответы нейросетей, форма кривой -------------------------------
+
+AI_EMPTY = ("Внутри ответов нейросетей сайт за этот срок не показывали. Это не ошибка доступа. Проверьте: "
+            "не выключены ли ответы нейросетей для сайта в настройках Search Console, нет ли на страницах "
+            "nosnippet, хватает ли у сайта показов вообще.")
+ROW_NAMES = {"pokazy": "показы", "dolya_ai": "доля показов внутри ответов нейросети",
+             "ctr_vne": "кликабельность вне ответов", "ctr_vnutri": "кликабельность внутри ответов"}
+
+
+def ai_period(start: date, end: date) -> date:
+    if end < AI_START:
+        raise GscError(f"Данные об ответах нейросетей начинаются {ru(AI_START)}, этот период раньше")
+    if start < AI_START:
+        print(f"Начало сдвинуто на {ru(AI_START)}: раньше Google этих данных не отдаёт")
+        return AI_START
+    return start
+
+
+def section(url: str) -> str:
+    """Первый раздел адреса: /implantaciya/all-on-4/ → /implantaciya/."""
+    path = urllib.parse.unquote(urllib.parse.urlsplit(url).path)
+    parts = [p for p in path.split("/") if p]
+    return f"/{parts[0]}/" if len(parts) > 1 or (parts and path.endswith("/")) else (path or "/")
+
+
+def split_pages(rows: list) -> tuple:
+    """Страницы и отдельно строки с якорем: показ якоря повторяет показ самой страницы."""
+    pages = [r for r in rows if "#" not in r["keys"][0]]
+    return pages, [r for r in rows if "#" in r["keys"][0]]
+
+
+def ai_rows(site, start, end, by, filters, args) -> tuple:
+    """Ключ → ((клики, показы) всего, (клики, показы) внутри ответов) и число строк с якорем."""
+    dim = "page" if by == "section" else by
+    total, anchors = split_pages(analytics(site, start, end, [dim], filters, args)) if dim == "page" else \
+        (analytics(site, start, end, [dim], filters, args), [])
+    inside = analytics(site, start, end, [dim], filters, args, scope="generativeAi")
+    if dim == "page":
+        inside = split_pages(inside)[0]
+    out: dict = {}
+    for pos, rows in enumerate((total, inside)):
+        for r in rows:
+            key = section(r["keys"][0]) if by == "section" else r["keys"][0]
+            cell = out.setdefault(key, [[0, 0], [0, 0]])
+            c, i = pair(r)
+            cell[pos][0] += c
+            cell[pos][1] += i
+    return {k: (tuple(a), tuple(b)) for k, (a, b) in out.items()}, len(anchors)
+
+
+def cmd_ai(args) -> int:
+    site = resolve_site(args.site)
+    start, end = date_range(args)
+    if args.compare:
+        start, end = po_dannym(site, start, end, args)
+    start = ai_period(start, end)
+    filters = build_filters(args)
+    prev = previous(start, end) if args.compare else None
+    if prev and prev[0] < AI_START:
+        raise GscError(f"Для сравнения нужен прошлый отрезок целиком после {ru(AI_START)}: уменьшите --days")
+    (c, i), (ca, ia) = pair(totals(site, start, end, filters, args)), \
+        pair(totals(site, start, end, filters, args, scope="generativeAi"))
+    print(f"{site}  {start}..{end}  ({args.type}{', ' + args.country if args.country else ''})")
+    if not ia:
+        print(AI_EMPTY)
+        return 0
+    print(f"Внутри ответов нейросетей: показы {ia} ({razbor.procent(ia, i)}% всех), клики {ca}, "
+          f"CTR {razbor.procent(ca, ia, 2)}%")
+    print(f"Вне ответов: показы {i - ia}, клики {c - ca}, CTR {razbor.procent(c - ca, i - ia, 2)}%")
+    rows, anchors = ai_rows(site, start, end, args.by, filters, args)
+    judged, with_delta = args.by in ("page", "section"), bool(prev) and args.by != "date"
+    before: dict = {}
+    if prev:
+        _, pi = pair(totals(site, *prev, filters, args))
+        pca, pia = pair(totals(site, *prev, filters, args, scope="generativeAi"))
+        print(f"Раньше ({ru(prev[0])}–{ru(prev[1])}) внутри ответов: показы {pia} ({razbor.procent(pia, pi)}% всех), "
+              f"клики {pca}")
+        if with_delta:
+            before = ai_rows(site, *prev, args.by, filters, args)[0]
+    out = []
+    for key in list(rows) + [k for k in before if k not in rows]:
+        total, inside = rows.get(key, ((0, 0), (0, 0)))
+        line = [key, total[0], total[1], inside[0], inside[1], razbor.procent(inside[1], total[1])]
+        if judged:
+            line.append(razbor.STRANICA[razbor.sud_stranicy(total, inside)])
+        if with_delta:
+            line.append(inside[1] - before.get(key, ((0, 0), (0, 0)))[1][1])
+        out.append(line)
+    out.sort(key=(lambda x: x[0]) if args.by == "date" else (lambda x: (-x[4], -x[2])))
+    header = [args.by, "clicks", "impressions", "ai_clicks", "ai_impr", "ai_share%"]
+    header += ["verdict"] if judged else []
+    header += ["ai_impr_delta"] if with_delta else []
+    path = write_tsv(f"ai_{slug(site)}_{args.by}_{start}_{end}{filtry(args)}.tsv", header, out)
+    if anchors:
+        print(f"Без строк с якорем (#раздел): {anchors}, их показы уже посчитаны у самой страницы")
+    warn_events(prev, (start, end), {"ai"}, args.country)
+    print_table(header, out, args.limit)
+    print("Запросов и места внутри ответов Google не отдаёт. Показ записан, только если ответ сослался на сайт.")
+    print(f"Файл: {path}")
+    return 0
+
+
+def vypavshie(site, start, end, new: dict, filters, args) -> list:
+    """Страницы, у которых за 90 дней показы были, а за последний период их почти нет: [(адрес, показы, переходы, день)].
+
+    Сравнение двух соседних отрезков такую страницу прячет: если она пропала раньше, пусто с обеих сторон."""
+    davno = end - timedelta(days=89)
+    if davno >= start:
+        return []
+    bylo = by_key(split_pages(analytics(site, davno, start - timedelta(days=1), ["page"], filters, args))[0])
+    dney = (start - davno).days
+    rez = []
+    for url, r in bylo.items():
+        c, i = pair(r)
+        zhdali = i * ((end - start).days + 1) / dney
+        if i >= 30 and zhdali >= 10 and new.get(url, (0, 0))[1] <= 0.05 * zhdali:
+            rez.append((url, i, c))
+    rez.sort(key=lambda x: (-x[2], -x[1], x[0]))
+    gotovo = []
+    for url, i, c in rez[:5]:
+        dni = analytics(site, davno, end, ["date"], filters + [{"dimension": "page", "operator": "equals",
+                                                                "expression": url}], args)
+        dni = [r["keys"][0] for r in dni if r.get("impressions")]
+        gotovo.append((url, i, c, date.fromisoformat(max(dni)) if dni else None))
+    return gotovo + [(u, i, c, None) for u, i, c in rez[5:]]
+
+
+def cmd_why(args) -> int:
+    site = resolve_site(args.site)
+    start, end = date_range(args)
+    start, end = po_dannym(site, start, end, args)
+    prev = previous(start, end)
+    filters = build_filters(args)
+    days = (end - start).days + 1
+    note = None
+    if prev[0] < AI_START:
+        note = f"прошлый отрезок начинается раньше {ru(AI_START)}, до этого дня Google долю ответов не отдаёт"
+    elif args.type not in AI_TYPES:
+        note = f"для типа {args.type} Google ответов нейросетей не считает"
+    elif args.query_contains:
+        note = "с фильтром по запросу Google долю ответов не отдаёт"
+    known = note is None
+    before, now = totals(site, *prev, filters, args), totals(site, start, end, filters, args)
+    zero = {"clicks": 0, "impressions": 0}
+    ai_before = totals(site, *prev, filters, args, scope="generativeAi") if known else zero
+    ai_now = totals(site, start, end, filters, args, scope="generativeAi") if known else zero
+    res = razbor.razlozhit({"vsego": pair(before), "ai": pair(ai_before)},
+                           {"vsego": pair(now), "ai": pair(ai_now)}, ai_izvestno=known)
+    print(f"{site}  сейчас {ru(start)}–{ru(end)}, раньше {ru(prev[0])}–{ru(prev[1])}  "
+          f"({args.type}{', ' + args.country if args.country else ''})")
+    print(f"Клики {res['kliki_do']} → {res['kliki_posle']} ({res['sdvig']:+d}, случайный разброс "
+          f"±{res['shum']['koridor']:g}); показы {pair(before)[1]} → {pair(now)[1]}; "
+          f"место {before.get('position', 0):.1f} → {now.get('position', 0):.1f}")
+    if known:
+        print(f"Показов внутри ответов нейросети {res['dolya_ai_do']:g}% → {res['dolya_ai_posle']:g}%; CTR вне ответов "
+              f"{res['ctr_vne_do']:g}% → {res['ctr_vne_posle']:g}%, внутри {res['ctr_vnutri_do']:g}% → "
+              f"{res['ctr_vnutri_posle']:g}%")
+    else:
+        print(f"CTR {res['ctr_vne_do']:g}% → {res['ctr_vne_posle']:g}%. Доли ответов нейросети нет: {note}")
+    old = {k: pair(r) for k, r in by_key(split_pages(analytics(site, *prev, ["page"], filters, args))[0]).items()}
+    new = {k: pair(r) for k, r in by_key(split_pages(analytics(site, start, end, ["page"], filters, args))[0]).items()}
+    out = []
+    for url in set(old) | set(new):
+        (c1, i1), (c2, i2) = old.get(url, (0, 0)), new.get(url, (0, 0))
+        out.append([url, c1, c2, c2 - c1, i1, i2, "шум" if razbor.shum(c1, c2)["eto_shum"] else "сдвиг"])
+    out.sort(key=lambda x: (-abs(x[3]), -abs(x[5] - x[4]), x[0]))
+    upali = vypavshie(site, start, end, new, filters, args)
+    sdvinulis = [x for x in out if x[6] == "сдвиг" and x[0] not in {u[0] for u in upali}]
+    tiho = res["kod"] in ("bez_izmeneniy", "malo", "shum")
+    if tiho and (upali or sdvinulis):
+        print(f"ВЫВОД: по сайту целиком {res['sdvig']:+d}, это внутри разброса, но у отдельных страниц сдвиг есть. "
+              "Смотреть их, а не сумму")
+    else:
+        print(f"ВЫВОД: {res['vyvod']}")
+    if upali:
+        print("ВЫПАЛИ ИЗ ПОКАЗОВ (за 90 дней показы были, сейчас почти нет). Сначала они: inspect, код ответа, noindex, "
+              "переадресация")
+        for url, i, c, den in upali[:5]:
+            print(f"  {url}: раньше показов {i}, переходов {c}" + (f", последний показ {ru(den)}" if den else ""))
+        if len(upali) > 5:
+            print(f"  и ещё страниц: {len(upali) - 5}")
+    if tiho and sdvinulis:
+        print("Сдвиг больше разброса: " + "; ".join(f"{x[0]} {x[1]} → {x[2]}" for x in sdvinulis[:3])
+              + (f"; ещё {len(sdvinulis) - 3}" if len(sdvinulis) > 3 else "")
+              + f". Страниц в сравнении {len(out)}: одна из двадцати выходит за разброс и случайно")
+    if not tiho:
+        print(f"Из чего сложилось {res['sdvig']:+d}:")
+        for name, value in res["stroki"].items():
+            if known or name in ("pokazy", "ctr_vne"):
+                label = ROW_NAMES[name] if known else ROW_NAMES[name].replace(" вне ответов", "")
+                fork = res["vilka_ai"] if name == "dolya_ai" else None
+                print(f"  {value:+6d}  {label}" + (f" (точнее не сказать: от {fork[0]:+d} до {fork[1]:+d})" if fork else ""))
+        for name in res["proverit"]:
+            print(f"Проверить: {razbor.PROVERIT[name]}")
+        if known and (pair(ai_before)[1] or pair(ai_now)[1]):
+            for text in razbor.OGOVORKI:
+                print(f"Оговорка: {text}")
+    if days % 7:
+        print(f"Период {days} дн. не кратен неделе, выходные легли неровно: берите 28")
+    warn_events(prev, (start, end), {"pokazy", "kliki", "ctr", "ai"} | ({"discover"} if args.type == "discover" else set()),
+                args.country, limit=4)
+    header = ["page", "clicks_prev", "clicks", "clicks_delta", "impr_prev", "impr", "noise"]
+    path = write_tsv(f"why_{slug(site)}_{start}_{end}{filtry(args)}.tsv", header, out)
+    if out:
+        print("Страницы с самым большим сдвигом:")
+        print_table(header, out, min(args.limit, 8))
+    print(f"Файл: {path}")
+    return 0
+
+
+def weeks(rows: list, end: date, count: int) -> list:
+    """Строки по дням → недели, последняя кончается в end: (начало, клики, показы, место)."""
+    cells = [[0, 0, 0.0] for _ in range(count)]
+    for r in rows:
+        n = (end - date.fromisoformat(r["keys"][0])).days // 7
+        if 0 <= n < count:
+            c, i = pair(r)
+            cell = cells[count - 1 - n]
+            cell[0] += c
+            cell[1] += i
+            cell[2] += r.get("position", 0.0) * i
+    return [(end - timedelta(days=7 * (count - k) - 1), c, i, round(p / i, 1) if i else 0.0)
+            for k, (c, i, p) in enumerate(cells)]
+
+
+def cmd_trend(args) -> int:
+    if args.weeks < razbor.MIN_NEDEL:
+        raise GscError(f"Для формы кривой нужно не меньше {razbor.MIN_NEDEL} недель")
+    site = resolve_site(args.site)
+    end = date.fromisoformat(args.end) if args.end else date.today() - timedelta(days=3)
+    start = end - timedelta(days=7 * args.weeks - 1)
+    start, end = po_dannym(site, start, end, args)
+    rows = weeks(analytics(site, start, end, ["date"], build_filters(args), args), end, args.weeks)
+    events, fresh = load_events()
+    metric = {"clicks": 1, "impressions": 2}[args.metric]
+    shape = razbor.forma([r[metric] for r in rows])
+    topics = {"ctr", "kliki"} if metric == 1 else {"ctr", "pokazy"}
+    if args.type == "discover":
+        topics.add("discover")
+    out = []
+    for day, c, i, pos in rows:
+        marks = [e["tekst"] for e in sobytiya.ryadom(events, topics, day, day + timedelta(days=6), 0, args.country)
+                 if e["vid"] != "sboy"]
+        out.append([day.isoformat(), c, i, round(100 * c / i, 1) if i else 0.0, pos, "; ".join(marks)])
+    word = "кликов" if metric == 1 else "показов"
+    print(f"{site}  {ru(start)}–{ru(end)}, недель: {args.weeks}, смотрим на {'клики' if metric == 1 else 'показы'}"
+          f"{', ' + args.country if args.country else ''}")
+    header = ["week_from", "clicks", "impressions", "ctr%", "position", "google"]
+    path = write_tsv(f"trend_{slug(site)}_{start}_{end}{filtry(args)}.tsv", header, out)
+    print_table(header, out, STDOUT_ROWS)
+    print(f"ФОРМА: {razbor.FORMA[shape['vid']]}")
+    if shape["vid"] in ("stupen", "neyasno", "polog"):
+        change = f", это {shape['procent']:+d}%" if shape["procent"] is not None else ""
+        print(f"В неделю {word}: {shape['bylo']:g} → {shape['stalo']:g}{change}")
+    if shape["vid"] in ("stupen", "neyasno"):
+        week = rows[shape["mesto"]][0]
+        near = [f"{e['tekst']} ({sobytiya.sroki(e)})"
+                for e in sobytiya.ryadom(events, topics, week, week + timedelta(days=6), 7, args.country)]
+        print(f"Перелом на неделе с {ru(week)}. " + (
+            f"Рядом у Google: {'; '.join(near)}. Совпало по времени, причину этим ещё не доказали."
+            if near else "Обновлений Google рядом нет: сверьте с журналом правок (robots.txt, noindex, canonical, "
+                         "адреса, шаблон) и с сезоном."))
+        k = shape["mesto"]
+
+        def side(part):
+            clicks, impr = sum(r[1] for r in part), sum(r[2] for r in part)
+            return (clicks / len(part), impr / len(part),
+                    sum(r[3] * r[2] for r in part) / impr if impr else 0.0)
+        a, b = side(rows[:k]), side(rows[k:])
+        print(f"До перелома показов в неделю {a[1]:.0f}, CTR {razbor.procent(a[0], a[1])}%, место {a[2]:.1f}; после "
+              f"{b[1]:.0f}, {razbor.procent(b[0], b[1])}%, {b[2]:.1f}")
+        if start < CLEAN_START:
+            print(f"До {ru(CLEAN_START)} Google записывал показы и место с искажением, поэтому причину по ним не называем")
+        else:
+            print(f"Что двинулось: {razbor.PERELOM[razbor.chto_dvinulos(a, b)]}")
+    elif shape["vid"] == "polog":
+        print("Пологий спад обычно значит, что содержание устарело или соседи обошли. Пологий рост оценивайте "
+              "рядом с контрольными страницами.")
+    elif shape["vid"] == "proval":
+        print("Выпали недели с " + ", ".join(ru(rows[n][0]) for n in shape["nedeli"])
+              + ": проверьте доступность сайта, robots.txt и праздники.")
+    if start < CLEAN_START and metric == 2:
+        print(f"До {ru(CLEAN_START)} Google записывал показы с искажением: форме показов не верим, смотрите клики")
+    print(f"({fresh})")
+    print(f"Файл: {path}")
+    return 0
+
+
+def prochitat_tipy(put: str) -> list:
+    """Файл «адрес, тип»: через табуляцию, точку с запятой или запятую; звёздочка в конце адреса значит «всё, что начинается так»."""
+    try:
+        stroki = open(put, encoding="utf-8-sig").read().splitlines()
+    except OSError as exc:
+        raise GscError(f"не открыть {put}: {exc.strerror}")
+    rez = []
+    for s in stroki:
+        chasti = [x.strip() for x in re.split(r"\t|;|,", s) if x.strip()]
+        if len(chasti) < 2 or s.lstrip().startswith("#"):
+            continue
+        put_str = re.sub(r"^https?://[^/]+", "", chasti[0])
+        if put_str.startswith("/"):
+            rez.append((put_str, chasti[1]))
+    if not rez:
+        raise GscError(f"в {put} нет строк «адрес, тип», например: /uslugi/implantaciya/<табуляция>услуги и цены")
+    return rez
+
+
+def tip_adresa(url: str, tipy: list) -> str:
+    """Точный адрес главнее звёздочки, длинная звёздочка главнее короткой."""
+    put = re.sub(r"^https?://[^/]+", "", url).split("?")[0] or "/"
+    for a, tip in tipy:
+        if not a.endswith("*") and a.rstrip("/") == put.rstrip("/"):
+            return tip
+    zv = [(len(a), tip) for a, tip in tipy if a.endswith("*") and put.startswith(a[:-1])]
+    return max(zv)[1] if zv else "остальное"
+
+
+def cmd_okna(args) -> int:
+    """Два и больше отрезков рядом, страницы сложены по типам. Главная цифра и проверки «до и после даты»."""
+    site = resolve_site(args.site)
+    okna = []
+    for o in args.okno or []:
+        m = re.fullmatch(r"(\d{4}-\d\d-\d\d):(\d{4}-\d\d-\d\d)", o)
+        if not m:
+            raise GscError(f"--okno {o}: нужно ГГГГ-ММ-ДД:ГГГГ-ММ-ДД")
+        a, b = (date.fromisoformat(x) for x in m.groups())
+        if a > b:
+            raise GscError(f"--okno {o}: начало позже конца")
+        okna.append((a, b))
+    if not okna:
+        a, b = po_dannym(site, *date_range(args), args)
+        okna = [previous(a, b), (a, b)]
+    tipy = prochitat_tipy(args.tipy) if args.tipy else []
+    filters = build_filters(args)
+    imya = [{"dimension": "query", "operator": "includingRegex", "expression": args.brand}] if args.brand else None
+    itogi, stranicy, po_imeni = {}, {}, [0 for _ in okna]
+    for n, (a, b) in enumerate(okna):
+        s_imenem = {u: pair(r) for u, r in by_key(split_pages(
+            analytics(site, a, b, ["page"], filters + imya, args))[0]).items()} if imya else {}
+        for url, r in by_key(split_pages(analytics(site, a, b, ["page"], filters, args))[0]).items():
+            c, i = pair(r)
+            minus = s_imenem.get(url, (0, 0))
+            c, i = max(0, c - minus[0]), max(0, i - minus[1])
+            po_imeni[n] += minus[0]
+            tip = tip_adresa(url, tipy) if tipy else "все страницы"
+            for kuda, klyuch in ((itogi, tip), (stranicy, url)):
+                x = kuda.setdefault(klyuch, [[0, 0] for _ in okna])
+                x[n][0] += c
+                x[n][1] += i
+    print(f"{site}  переходы и показы по отрезкам" + (f", без запросов с именем «{args.brand}»" if args.brand else ", все запросы"))
+    header = ["tip"] + [f"{chto} {a:%d.%m}-{b:%d.%m}" for a, b in okna for chto in ("переходы", "показы")]
+    poryadok = list(dict.fromkeys(tip for _, tip in tipy)) + ["остальное", "все страницы"]
+    ryady = [[tip] + [x for para in itogi[tip] for x in para] for tip in poryadok if tip in itogi]
+    print_table(header, ryady, 20)
+    dlina = {(b - a).days + 1 for a, b in okna}
+    if len(dlina) > 1:
+        print(f"Отрезки разной длины ({', '.join(str(x) for x in sorted(dlina))} дн.): сравнивать нельзя, возьмите одинаковые")
+    elif len(okna) == 2:
+        for r in ryady:
+            s = razbor.shum(r[1], r[3])
+            print(f"  {r[0]}: {r[1]} → {r[3]}, " + ("внутри обычного разброса" if s["eto_shum"] else "больше обычного разброса")
+                  + f" (±{s['koridor']:g})")
+    if args.brand and not any(po_imeni):
+        print("ВНИМАНИЕ: по имени не нашлось ни одного перехода, значит имя, скорее всего, не вычтено. Проверьте выражение: "
+              f"gsc.py perf --site {site} --brand '{args.brand}'")
+    elif args.brand:
+        print(f"Переходов по имени (видимые запросы): {' → '.join(str(x) for x in po_imeni)}. Скрытые Google запросы остались "
+              "в таблице выше: часть из них тоже с именем, на страницах услуг и цен таких обычно мало")
+    fayl = f"okna_{slug(site)}_{okna[0][0]}_{okna[-1][1]}{filtry(args)}{'_bez-imeni' if args.brand else ''}.tsv"
+    polno = [[u, tip_adresa(u, tipy) if tipy else ""] + [x for para in v for x in para]
+             for u, v in sorted(stranicy.items(), key=lambda p: (-sum(x[0] for x in p[1]), p[0]))]
+    print(f"Файл: {write_tsv(fayl, ['page'] + header, polno)}")
+    return 0
+
+
+def cmd_events(args) -> int:
+    events, fresh = load_events()
+    today = date.today()
+    since = today - timedelta(days=args.days)
+    shown = [e for e in events if sobytiya.den(e["s"]) >= since
+             or (e["vid"] in ("obnovlenie", "sboy") and (not e.get("po") or sobytiya.den(e["po"]) >= since))]
+    print(f"События Google за {args.days} дн. ({fresh})")
+    for e in shown[-STDOUT_ROWS:]:
+        print(f"  {sobytiya.sroki(e):25}  {e['tekst']}")
+    clean = sobytiya.chistoe_okno(events, today)
+    if clean:
+        event, before, after = clean
+        if after is None:
+            print(f"Сейчас идёт {event['tekst']}: сайт не правим и не меряем, ждём конца и ещё неделю")
+        else:
+            print(f"После последнего ({event['tekst']}) Google советует ждать неделю и сравнивать "
+                  f"{ru(before[0])}–{ru(before[1])} с {ru(after[0])}–{ru(after[1])}"
+                  + ("" if after[1] < today - timedelta(days=2) else ", эти дни ещё не досчитаны"))
     return 0
 
 
@@ -491,9 +1051,11 @@ def cmd_quickwins(args) -> int:
         out.append(list(r["keys"]) + [c, i, ctr, pos])
     out.sort(key=lambda x: -x[len(dims) + 1])
     header = dims + ["clicks", "impressions", "ctr%", "position"]
-    path = write_tsv(f"quickwins_{slug(site)}_{args.by}_{start}_{end}.tsv", header, out)
+    path = write_tsv(f"quickwins_{slug(site)}_{args.by}_{start}_{end}{filtry(args)}.tsv", header, out)
     print(f"{site}  {start}..{end}: позиции {args.min_pos}-{args.max_pos}, показов ≥ {args.min_impr}"
           f"{', без бренда' if brand else ''}: {len(out)}")
+    if start < CLEAN_START:
+        print(f"До {ru(CLEAN_START)} Google записывал показы и место с искажением: берите период после этого дня")
     print_table(header, out, args.limit)
     print(f"Файл: {path}")
     return 0
@@ -686,11 +1248,13 @@ def cmd_crux(args) -> int:
 # --------------------------------------------------------------------------- cli
 
 def add_period(p):
-    p.add_argument("--days", type=int, default=28, help="длина периода, по умолчанию 28")
+    p.add_argument("--days", type=int, default=28, help="длина периода, по умолчанию %(default)s")
     p.add_argument("--start", help="YYYY-MM-DD")
     p.add_argument("--end", help="YYYY-MM-DD (по умолчанию сегодня-3: окончательные данные)")
     p.add_argument("--fresh", action="store_true", help="включить свежие неокончательные данные")
-    p.add_argument("--type", default="web", choices=["web", "image", "video", "news", "discover", "googleNews"])
+    p.add_argument("--type", default="web",
+                   choices=["web", "webMultimodal", "image", "video", "news", "discover", "googleNews"],
+                   help="webMultimodal: поиск картинкой и камерой, текста запросов там нет")
     p.add_argument("--country", help="ISO-3, например rus")
     p.add_argument("--device", choices=["desktop", "mobile", "tablet"])
     p.add_argument("--page-contains")
@@ -699,18 +1263,46 @@ def add_period(p):
 
 
 def main(argv=None) -> int:
+    global PAPKA
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    kuda = argparse.ArgumentParser(add_help=False)
+    kuda.add_argument("--papka", help="куда положить полную таблицу, например <база клиники>/seo/google/"
+                                      "vygruzka-ГГГГ-ММ-ДД (по умолчанию общий cache/ скилла)")
     sub = ap.add_subparsers(dest="cmd", required=True)
     sub.add_parser("doctor")
     p = sub.add_parser("sites")
     p.add_argument("--refresh", action="store_true")
-    p = sub.add_parser("perf")
+    p = sub.add_parser("perf", parents=[kuda])
     p.add_argument("--site", required=True)
     p.add_argument("--dims", default="query", help="query,page,date,device,country через запятую")
     p.add_argument("--compare", action="store_true", help="сравнить с прошлым периодом той же длины")
     p.add_argument("--brand", help="regex бренда, делит запросы на brand/nonbrand")
+    p.add_argument("--google-brand", action="store_true", help="деление Google «с названием / без» одной строкой")
+    p.add_argument("--hidden", action="store_true", help="с --dims page: сколько кликов со скрытым запросом")
     add_period(p)
-    p = sub.add_parser("quickwins")
+    p = sub.add_parser("ai", parents=[kuda])
+    p.add_argument("--site", required=True)
+    p.add_argument("--by", default="page", choices=["page", "section", "date", "country", "device"])
+    p.add_argument("--compare", action="store_true", help="сравнить с прошлым отрезком той же длины")
+    add_period(p)
+    p = sub.add_parser("why", parents=[kuda])
+    p.add_argument("--site", required=True)
+    add_period(p)
+    p = sub.add_parser("trend", parents=[kuda])
+    p.add_argument("--site", required=True)
+    p.add_argument("--weeks", type=int, default=16)
+    p.add_argument("--metric", default="clicks", choices=["clicks", "impressions"])
+    add_period(p)
+    p = sub.add_parser("okna", parents=[kuda], help="отрезки рядом, страницы сложены по типам")
+    p.add_argument("--site", required=True)
+    p.add_argument("--okno", action="append", metavar="С:ПО", help="ГГГГ-ММ-ДД:ГГГГ-ММ-ДД, повторить для каждого "
+                                                                   "отрезка; без ключа прошлый период и этот")
+    p.add_argument("--tipy", help="файл «адрес<табуляция>тип»: /uslugi/*, «услуги и цены»")
+    p.add_argument("--brand", help="regex имени клиники: такие запросы убрать")
+    add_period(p)
+    p = sub.add_parser("events")
+    p.add_argument("--days", type=int, default=180)
+    p = sub.add_parser("quickwins", parents=[kuda])
     p.add_argument("--site", required=True)
     p.add_argument("--by", default="query", choices=["query", "page", "query-page"])
     p.add_argument("--min-pos", type=float, default=4)
@@ -719,7 +1311,7 @@ def main(argv=None) -> int:
     p.add_argument("--brand", help="regex бренда: такие запросы исключить")
     add_period(p)
     p.set_defaults(days=90)
-    p = sub.add_parser("inspect")
+    p = sub.add_parser("inspect", parents=[kuda])
     p.add_argument("--site", required=True)
     p.add_argument("urls", nargs="*")
     p.add_argument("--file")
@@ -728,7 +1320,7 @@ def main(argv=None) -> int:
     p = sub.add_parser("sitemaps")
     p.add_argument("--site", required=True)
     p.add_argument("--submit", help="URL sitemap для отправки (нужен «Полный доступ»)")
-    p = sub.add_parser("psi")
+    p = sub.add_parser("psi", parents=[kuda])
     p.add_argument("urls", nargs="+")
     p.add_argument("--strategy", default="mobile", choices=["mobile", "desktop", "both"])
     p = sub.add_parser("crux")
@@ -737,6 +1329,7 @@ def main(argv=None) -> int:
     g.add_argument("--url")
     p.add_argument("--form-factor", default="phone", choices=["phone", "desktop", "tablet"])
     args = ap.parse_args(argv)
+    PAPKA = getattr(args, "papka", None)
     handler = globals()["cmd_" + args.cmd]
     try:
         return handler(args)

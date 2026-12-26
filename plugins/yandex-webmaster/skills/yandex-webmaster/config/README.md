@@ -38,6 +38,22 @@ cp config/.env.example config/.env
 YANDEX_WEBMASTER_TOKEN=ваш_токен_здесь
 ```
 
+## Один ключ на Вебмастер и Метрику
+
+Одно приложение может получить права обоих сервисов: `webmaster:hostinfo`,
+`webmaster:verify` и `metrika:read`. Тогда хватает одного токена. Он лежит вне
+папок скиллов, поэтому переустановка его не трогает:
+
+```bash
+mkdir -p ~/.config/yandex-oauth && chmod 700 ~/.config/yandex-oauth
+umask 077 && printf 'YANDEX_OAUTH_TOKEN=\n' > ~/.config/yandex-oauth/.env
+```
+
+Токен вписывает человек. Порядок, в котором скилл ищет ключ: своя переменная
+окружения или `config/.env`, затем `YANDEX_OAUTH_TOKEN` из окружения, затем общий
+файл (другой путь задаёт `YANDEX_OAUTH_FILE`). Файл, который видят другие
+пользователи, скилл не читает.
+
 ## Проверка
 
 ```bash

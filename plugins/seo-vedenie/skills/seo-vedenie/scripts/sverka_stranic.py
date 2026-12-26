@@ -6,16 +6,22 @@ description, H1, canonical, запрет индексации (meta robots и X-
 robots.txt для Яндекса, YandexAdditional и Google, число слов. Только чтение,
 без зависимостей и без выполнения скриптов страницы.
 
+У каждого сайта один раз открываем выдуманный адрес. Верный ответ на него 404.
+Сайт ответил 200 и показал ту же страницу, что и по адресу из списка: такой
+страницы нет, хотя сервер говорит «200».
+
 Ещё по каждой странице: сколько разных внутренних адресов в ссылках, сколько
-раз в тексте встречается цена (число с ₽ или «руб») и сколько форм.
+раз в тексте встречается цена (число с ₽ или «руб»), сколько форм и какие
+подзаголовки (h2 и h3 без меню и подвала).
 
 Сравнение с прошлым снимком (--sravnit) делит изменения на дрейф:
 - красное: появился noindex, Disallow в robots.txt, сменился canonical или
   редирект, страница перестала отвечать 200, пропал H1, пропали цены или
   форма;
 - жёлтое: изменились title, H1, description, robots.txt; слов в тексте
-  больше или меньше чем на 50 %, внутренних ссылок на 25 %; адрес пропал из
-  списка;
+  больше или меньше чем на 50 %, внутренних ссылок на 25 %; пропала треть
+  подзаголовков (от трёх): страницу переделали и потеряли темы; адрес пропал
+  из списка;
 - сведения: новый адрес, поломка исправилась.
 Таблицы прошлых версий без новых столбцов читаются: чего в них нет, то не
 сравнивается.
@@ -53,8 +59,10 @@ POLYA = [
     "description", "description_dlina", "h1_shtuk", "h1", "canonical",
     "robots", "slov", "zamechaniya",
     "itog_kod", "robots_txt_yandex", "robots_txt_yandexadditional", "robots_txt_google",
-    "ssylok", "ceny", "formy",
+    "ssylok", "ceny", "formy", "podzagolovki",
 ]
+VYDUMANNYY = "/takoy-stranicy-tochno-net/"
+NET_STRANICY = "200, но страницы нет"  # итоговый код пустышки: ни сравнение, ни признак «код 200» её не примут
 ROBOTS_POLYA = {"Яндекс": "robots_txt_yandex", "YandexAdditional": "robots_txt_yandexadditional",
                 "Google": "robots_txt_google"}
 NEPOLNYY_OBHOD = 0.10  # больше 10% страниц без ответа (5xx, 403, 429, ошибка): обход неполный
@@ -62,6 +70,10 @@ TITLE_MAX = 70
 DESCRIPTION_MAX = 160
 DREJF_SLOV = 0.50    # слов в тексте больше или меньше на 50%: жёлтое
 DREJF_SSYLOK = 0.25  # внутренних ссылок больше или меньше на 25%: жёлтое
+# Пропали от трёх подзаголовков и от 30% прежних: переделали страницу и потеряли темы. Жёлтое.
+DREJF_PODZAGOLOVKOV, DREJF_PODZAGOLOVKOV_OT = 0.30, 3
+PODZAGOLOVKOV_MAX = 100
+MEZHDU = " | "       # разделитель подзаголовков в ячейке таблицы
 CENA = re.compile(r"\d[\d\s\u00a0]*(?:[.,]\d+)?\s*(?:₽|руб\b|руб\.|р\.)", re.I)
 
 
@@ -69,6 +81,10 @@ class Stranica(HTMLParser):
     """Достаёт из HTML то, что видит робот без выполнения скриптов."""
 
     PROPUSK = {"script", "style", "noscript", "template", "svg"}
+    BEZ_PARY = {"area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "source", "track", "wbr"}
+    # Меню, шапка и подвал: ссылка оттуда стоит на каждой странице и ничего не говорит об этой.
+    OBOLOCHKA = {"nav", "header", "footer", "aside"}
+    KLASS_OBOLOCHKI = re.compile(r"(?:^|[\s_-])(?:menu|nav|navbar|header|footer|sidebar|breadcrumbs?)(?:$|[\s_-])", re.I)
 
     def __init__(self):
         super().__init__(convert_charrefs=True)
@@ -77,17 +93,24 @@ class Stranica(HTMLParser):
         self.robots = ""
         self.canonical = ""
         self.h1 = []
+        self.podzagolovki = []
         self.slov = 0
         self.ssylki = []
+        self.ssylki_teksta = []
+        self._stek = []
         self.formy = 0
         self.tekst = []
         self._v_title = False
         self._v_h1 = False
+        self._v_podzagolovke = False
         self._propusk = 0
         self._v_body = False
 
     def handle_starttag(self, tag, attrs):
         a = {k.lower(): (v or "") for k, v in attrs}
+        if tag not in self.BEZ_PARY:
+            self._stek.append((tag, tag in self.OBOLOCHKA or tag in ("div", "section", "ul") and bool(
+                self.KLASS_OBOLOCHKI.search(a.get("class", "") + " " + a.get("id", "")))))
         if tag in self.PROPUSK:
             self._propusk += 1
         elif tag == "title" and not self.title:
@@ -95,10 +118,17 @@ class Stranica(HTMLParser):
         elif tag == "h1":
             self._v_h1 = True
             self.h1.append("")
+        elif tag in ("h2", "h3"):
+            # По тегам, а не по классам: заголовок раздела часто лежит в <div class="section-header">.
+            if not any(x[0] in ("nav", "footer", "aside") for x in self._stek):
+                self._v_podzagolovke = True
+                self.podzagolovki.append("")
         elif tag == "body":
             self._v_body = True
         elif tag == "a" and a.get("href"):
             self.ssylki.append(a["href"].strip())
+            if not any(x[1] for x in self._stek):
+                self.ssylki_teksta.append(a["href"].strip())
         elif tag == "form":
             self.formy += 1
         elif tag == "meta":
@@ -114,12 +144,18 @@ class Stranica(HTMLParser):
                 self.canonical = a.get("href", "").strip()
 
     def handle_endtag(self, tag):
+        for i in range(len(self._stek) - 1, -1, -1):
+            if self._stek[i][0] == tag:
+                del self._stek[i:]
+                break
         if tag in self.PROPUSK and self._propusk:
             self._propusk -= 1
         elif tag == "title":
             self._v_title = False
         elif tag == "h1":
             self._v_h1 = False
+        elif tag in ("h2", "h3"):
+            self._v_podzagolovke = False
 
     def handle_data(self, data):
         if self._propusk:
@@ -128,6 +164,8 @@ class Stranica(HTMLParser):
             self.title += data
         if self._v_h1 and self.h1:
             self.h1[-1] += data
+        if self._v_podzagolovke:
+            self.podzagolovki[-1] += data
         if self._v_body:
             self.slov += len(re.findall(r"\w+", data))
             self.tekst.append(data)
@@ -148,6 +186,7 @@ def razobrat_html(html):
     h1 = [szhat(x) for x in p.h1]
     title = szhat(p.title)
     tekst = szhat(" ".join(p.tekst))
+    podzagolovki = [szhat(x).replace("|", "/") for x in p.podzagolovki]
     return {
         "title": title,
         "title_dlina": len(title),
@@ -160,8 +199,11 @@ def razobrat_html(html):
         "slov": p.slov,
         "ceny": len(CENA.findall(tekst)),
         "formy": p.formy,
+        "podzagolovki": MEZHDU.join(list(dict.fromkeys(x for x in podzagolovki if x))[:PODZAGOLOVKOV_MAX]),
         "_tekst": tekst,      # для признаков приёмки (monitor_vnedreniya.py), в таблицу не идёт
         "_ssylki": p.ssylki,  # сырые href, в таблицу не идёт
+        "_ssylki_teksta": p.ssylki_teksta,
+        "_telefony": [x[4:] for x in p.ssylki if x.lower().startswith("tel:")],
     }
 
 
@@ -173,13 +215,23 @@ def vnutrennie_ssylki(ssylki, url):
     for href in ssylki or ():
         if not href or href.startswith(("#", "mailto:", "tel:", "javascript:")):
             continue
-        polnyy = urllib.parse.urljoin(url, href)
-        ch = urllib.parse.urlsplit(polnyy)
+        try:
+            ch = urllib.parse.urlsplit(urllib.parse.urljoin(url, href))
+        except ValueError:                      # «http://[адрес]/»: ссылка записана с ошибкой
+            continue
         h = (ch.hostname or "").lower()
         h = h[4:] if h.startswith("www.") else h
         if ch.scheme in ("http", "https") and h == hozyain:
             rez.add(urllib.parse.urlunsplit((ch.scheme, ch.netloc, ch.path or "/", ch.query, "")))
     return sorted(rez)
+
+
+def adres(osnova, ssylka):
+    """Ссылка страницы -> полный адрес; записанную с ошибкой оставляем как есть."""
+    try:
+        return normalizovat(urllib.parse.urljoin(osnova, ssylka))
+    except ValueError:
+        return ssylka
 
 
 def normalizovat(url):
@@ -328,7 +380,10 @@ def proverit(url, timeout=20, max_redirektov=5, robots_kesh=None):
     if kod == 200 and ("html" in tip or not tip):
         stroka.update(razobrat_html(raskodirovat(telo, zagolovki)))
         stroka["_ssylki"] = vnutrennie_ssylki(stroka.get("_ssylki"), tekushchiy)
+        stroka["_ssylki_teksta"] = vnutrennie_ssylki(stroka.get("_ssylki_teksta"), tekushchiy)
         stroka["ssylok"] = len(stroka["_ssylki"])
+    elif kod == 200 and ("xml" in tip or tip.startswith("text/")):  # карта сайта, robots.txt: только текст
+        stroka["_tekst"] = raskodirovat(telo, zagolovki)
     if x_robots:
         stroka["robots"] = (stroka["robots"] + "; " if stroka["robots"] else "") + "x-robots-tag: " + x_robots
     if robots_kesh is not None:
@@ -350,6 +405,8 @@ def zamechaniya(s, itog_kod):
         z.append("редирект %s -> код %s" % (s["kod"], itog_kod))
     if itog_kod != 200:
         z.append("ответ %s" % itog_kod)
+        return z
+    if s["h1_shtuk"] == "":  # карта сайта, robots.txt, файл: заголовков у них не бывает, noindex им не помеха
         return z
     if not s["title"]:
         z.append("нет title")
@@ -373,9 +430,50 @@ def zamechaniya(s, itog_kod):
         z.append("robots.txt не прочитан: что видит робот, неизвестно")
     if not s["canonical"]:
         z.append("нет canonical")
-    elif bez_slesha(normalizovat(urllib.parse.urljoin(s["itog_url"], s["canonical"]))) != bez_slesha(s["itog_url"]):
+    elif bez_slesha(adres(s["itog_url"], s["canonical"])) != bez_slesha(s["itog_url"]):
         z.append("canonical на другой адрес")
     return z
+
+
+def _lico(s):
+    """По чему узнать одинаковые страницы: title и H1, а без H1 ещё и число слов."""
+    return str(s.get("title") or ""), str(s.get("h1") or ""), "" if s.get("h1") else str(s.get("slov") or "")
+
+
+def _stranica(s):
+    """Открылась с ответом 200, и это страница, а не карта сайта или файл."""
+    return _kod(s) == "200" and s.get("h1_shtuk") not in ("", None)
+
+
+def otmetit_podlozhnye(stroki, timeout=20, proverit=proverit):
+    """Найти пустышки: адрес отвечает 200, а показывает то же, что и выдуманный адрес.
+
+    -> {сайт: что он ответил на выдуманный адрес}; сайт с верным ответом 404 сюда не попадает.
+    Сайт-оболочка, где и у главной то же лицо, страниц не теряет: без скриптов их не различить.
+    """
+    otvety, po_saytam = {}, {}
+    for s in stroki:
+        if _stranica(s):
+            po_saytam.setdefault(origin(s["itog_url"] or s["url"]), []).append(s)
+    for sayt, svoi in po_saytam.items():
+        proba = proverit(sayt + VYDUMANNYY, timeout)
+        if not _stranica(proba):
+            continue
+        if proba["redirektov"]:
+            otvety[sayt] = "переносит на %s" % proba["itog_url"]
+            continue
+        otvety[sayt] = "отвечает 200 «%s»" % (proba["h1"] or proba["title"] or "без заголовка")[:60]
+        pustye = [s for s in svoi if _lico(s) == _lico(proba)]
+        if not pustye or _lico(proverit(sayt + "/", timeout)) == _lico(proba):
+            continue
+        for s in pustye:
+            s["itog_kod"], s["zamechaniya"] = NET_STRANICY, "страницы нет, а сервер ответил 200"
+    return otvety
+
+
+def tekst_podlozhnyh(otvety):
+    """Строки для сводки: что не так с ответом на адрес, которого нет."""
+    return ["Адрес, которого нет: %s %s. Верный ответ 404, это правка проекту." % x for x in sorted(otvety.items())]
 
 
 def adresa_iz_sitemap(url, timeout=20, glubina=0, predel=5000):
@@ -438,7 +536,14 @@ def _canonical(s):
     c = (s.get("canonical") or "").strip()
     if not c:
         return ""
-    return bez_slesha(normalizovat(urllib.parse.urljoin(s.get("itog_url") or s.get("url") or "", c)))
+    return bez_slesha(adres(s.get("itog_url") or s.get("url") or "", c))
+
+
+def propavshie_podzagolovki(st, s):
+    """Подзаголовки прошлой сверки, которых на странице больше нет -> (пропавшие, сколько было)."""
+    bylo = [x for x in str(st.get("podzagolovki") or "").split(MEZHDU) if x]
+    stalo = {x.lower() for x in str(s.get("podzagolovki") or "").split(MEZHDU)}
+    return [x for x in bylo if x.lower() not in stalo], len(bylo)
 
 
 def drejf(novye, starye):
@@ -504,6 +609,9 @@ def drejf(novye, starye):
             bylo, stalo = _chislo(st.get(pole)), _chislo(s.get(pole))
             if bylo and stalo == 0:
                 dob(KRASNOE, url, imya, "%g" % bylo, "0")
+        propali, bylo = propavshie_podzagolovki(st, s)
+        if len(propali) >= max(DREJF_PODZAGOLOVKOV_OT, DREJF_PODZAGOLOVKOV * bylo):
+            dob(ZHELTOE, url, "пропали подзаголовки, %d из %d" % (len(propali), bylo), "; ".join(propali)[:300])
     poryadok = {KRASNOE: 0, ZHELTOE: 1, SVEDENIYA: 2}
     izm.sort(key=lambda x: (poryadok[x["uroven"]], x["url"]))
     return izm
@@ -588,6 +696,7 @@ def main(argv=None):
         if i:
             time.sleep(a.delay)
         stroki.append(proverit(url, a.timeout, robots_kesh=robots_kesh))
+    otvety = otmetit_podlozhnye(stroki, a.timeout)
 
     if a.out:
         vyhod = Path(a.out)
@@ -606,7 +715,7 @@ def main(argv=None):
 
     s_zamechaniyami = [s for s in stroki if s["zamechaniya"]]
     print("Страниц: %d. С ответом 200: %d. С замечаниями: %d." % (
-        len(stroki), sum(1 for s in stroki if str(s["kod"]) == "200" and not s["redirektov"]), len(s_zamechaniyami)))
+        len(stroki), sum(1 for s in stroki if _kod(s) == "200" and not s["redirektov"]), len(s_zamechaniyami)))
     if len(stroki) <= 8:
         for s in stroki:
             print("\n%s\n  код %s%s\n  title (%s): %s\n  description (%s): %s\n  H1 (%s шт.): %s\n  canonical: %s\n  директивы роботам: %s\n  robots.txt: %s\n  замечания: %s" % (
@@ -624,6 +733,8 @@ def main(argv=None):
         if r["status"] != "ok":
             print("robots.txt %s: %s" % (sayt, "нет (ответ %s), ограничений нет" % r["kod"] if r["status"] == "net"
                                           else "не прочитан (ответ %s): что видит робот, неизвестно" % r["kod"]))
+    for s in tekst_podlozhnyh(otvety):
+        print(s)
     dolya, nepolnyy = obhod_nepolnyy(stroki)
     if nepolnyy:
         print("Обход неполный: %.0f%% страниц без ответа (5xx, 403, 429, ошибка). Выводы по сайту черновые." % (100 * dolya))

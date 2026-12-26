@@ -1,5 +1,9 @@
 #!/usr/bin/env python3
-"""Линтер отчёта разбора: цифры с источником и периодом, без роста внутри шума и обещаний.
+"""Проверка отчёта разбора: одна команда на Яндекс, Google и ответы нейросетей.
+
+Сначала смотрит сам отчёт: цифры с источником и периодом, нет роста внутри шума
+и обещаний. Потом сама запускает google/scripts/proverka_otcheta.py: дата, город,
+сбои и обновления Google, ответы нейросетей, таблица работ, непроверенное.
 
 Формальная проверка отчёта (shablony/otchet.md) перед выдачей, по каталогу
 spravochnik/oshibki-modeli.md. Находка: «нарушение» (отчёт не уходит) или
@@ -25,15 +29,18 @@ spravochnik/oshibki-modeli.md. Находка: «нарушение» (отчё�
 процент без базы (О-32), сдвиг в таблице без оценки «шум или сигнал»,
 раздел manifest.json не «ок» не назван по имени.
 
-Код возврата 3, если есть нарушения.
+Код возврата 3, если нарушение нашла хотя бы одна из двух проверок.
 
 Примеры:
   python lint_otcheta.py <база>/seo/razbory/2026-12-14/otchet.md
   python lint_otcheta.py otchet.md --dannye <база>/seo/dannye/2026-12 --manifest <база>/seo/dannye/2026-12/api-14/manifest.json
+  python lint_otcheta.py <база>/seo/razbory/2026-12-14/korotko.md --korotko [--dannye <база>/seo/dannye/2026-12]
+  python lint_otcheta.py <база>/seo/otchety/2026-12-28.md --klinike
 """
 import argparse
 import json
 import re
+import subprocess
 import sys
 from datetime import date
 from pathlib import Path
@@ -56,7 +63,7 @@ NE_SCHETNYE = re.compile(r"позици|мест[оае]|ctr|доля|%|икс|�
 Z_YAVNO = re.compile(r"\bz\s*=\s*(−|-)?\s*(\d+(?:[.,]\d+)?)", re.I)
 PROGNOZ = re.compile(r"прогноз|ожида\w*|жд[её]м\s+\+|прирост\s+\+", re.I)
 KLIKI_CHISLO = re.compile(r"(\+?\s*" + CHISLO + r")(\s*(?:–|-|\u2014)\s*\+?" + CHISLO + r")?\s*(?:клик|переход|заяв)", re.I)
-CHASTOTA = re.compile(r"(частот\w*|спрос\w*)[^.|;]{0,30}?\d", re.I)
+CHASTOTA = re.compile(r"\b(частот\w*|спрос(?:а|у|ом|е)?\b)[^.|;]{0,30}?\d", re.I)  # «спросили 05.12» это не спрос
 KONEC_FRAZY = re.compile(r"[.;!?](?:\s|$)")
 ODNO_CHISLO = re.compile(r"^[+−-]?\s*\d[\d \u00a0]*(?:[.,]\d+)?$")
 ISTOCHNIK_CHASTOTY = re.compile(r"вордстат|wordstat|показ|вебмастер|search\s+console|метрик", re.I)
@@ -79,12 +86,28 @@ PERIOD = re.compile(r"(?<![\d.])(\d{1,2})\.(\d{1,2})(?:\.(\d{2,4}))?\s*(?:–|-|
                     r"|(\d{4})-(\d{2})-(\d{2})\s*(?:–|\u2014|\.\.|\s-\s)\s*(\d{4})-(\d{2})-(\d{2})")
 DNEY = re.compile(r"\((\d+)\s*(?:дн|дней|день)")
 OBYAZATELNYE = (
-    ("Как поднять позиции", r"как\s+поднять\s+позиции", "первым разделом"),
+    ("Как поднять позиции", r"как\s+поднять\s+позиции", "сразу после «Вывода»"),
     ("Цель клиники", r"цель\s+клиники", ""),
     ("Что прочитано", r"что\s+прочитано|статус\s+данных", "О-07"),
     ("Проверки", r"^проверки\b", "О-N по каталогу"),
     ("Как улучшить скилл", r"как\s+улучшить\s+скилл", "последним разделом"),
 )
+RAZDELY_KLINIKE = ("Коротко", "Цифры", "Что сделали", "Что это дало", "Что дальше", "Что нужно от вас", "Чего пока не знаем")
+NACHALO = re.compile(r"когда\s+начали|точк\w*\s+отсч[её]та|в\s+начале\s+работы|начали\s+работу", re.I)
+VNUTRENNEE = re.compile(r"\bскилл\w*|\bгейт\w*|\bлинтер\w*|\bпакет\w*\s+(?:правок|№)|\bТЗ\b|\bO-\d\d|\bО-\d\d", re.I)
+SOSEDI = re.compile(r"конкурент\w*|соперник\w*|соседн\w+\s+клиник\w*|лидер\w*\s+выдач\w*", re.I)
+TERMINY = re.compile(r"\bCTR\b|сниппет\w*|индексац\w*|каннибал\w*|кластер\w*|семантич\w*|canonical|редирект\w*|robots|органическ\w*|"
+                     r"небренд\w*|\bLCP\b|\bИКС\b|ссылочн\w*|конверси\w*|средн\w+\s+позици\w*", re.I)
+ZVONOK = re.compile(r"звон(?:ок|к|ил)", re.I)
+NAZHATIE = re.compile(r"нажа|нажим|подменн|коллтрек|отслеживани\w*\s+звонк", re.I)
+DLINA_KLINIKE = 3500
+NEZAPOLNENO = re.compile(r"\[[^\]\n]+\](?!\()|\bДД\.ММ\b|\bГГГГ\b")   # скобки и даты бланка; ссылка [текст](адрес) не в счёт
+# Короткий ответ руководителю: прогноз в кликах и внутренние номера остаются в журнале правок.
+PROGNOZ_SLOVOM = re.compile(r"(?:прогноз|ожида|жд[её]м|принес[её]т|\bдаст\b|\bдадут\b)[^.,;!?\n]{0,60}?\d[\d \u00a0]*"
+                            r"(?:(?:–|-|\u2014)\s*\d[\d \u00a0]*)?\s*(?:клик|переход|заяв)", re.I)
+NOMER_VNUTRI = re.compile(r"\b(?:ПК|П|Р|О)-\d+\b|\bD\+\d+\b|\bz\s*=|(?:шаг\w*|дальше)\s+\d{1,2}\.\d\b", re.I)
+STROK_KOROTKO = 7        # пять строк ответа, строка периода и ссылка
+DLINA_KOROTKO = 1500     # длиннее человек не дочитывает: подробности лежат в отчёте
 RASSHIRENIYA = (".tsv", ".csv", ".json", ".md", ".txt")
 MAKS_FAYL = 20 * 1024 * 1024
 
@@ -211,6 +234,9 @@ def tablicy(stroki):
     return rez
 
 
+NET_V_VYGRUZKAH = "не найдено в выгрузках"
+
+
 def proverit(tekst, put="otchet.md", dannye=None, manifest=None, struktura=True):
     """Текст отчёта -> список находок. dannye: множество чисел из выгрузок или None."""
     nah = []
@@ -228,7 +254,7 @@ def proverit(tekst, put="otchet.md", dannye=None, manifest=None, struktura=True)
         shapka = "\n".join(stroki[:8])
         if not re.search(r"^Период:", shapka, re.M):
             nah.append(_n(NARUSHENIE, "нет строки «Период:» в шапке: у цифр отчёта нет периода", "О-32", 1, stroki[0] if stroki else ""))
-        if not re.search(r"Цифры:|Источник", shapka):
+        if not re.search(r"[Цц]ифры:|Источник", shapka):
             nah.append(_n(FLAG, "в шапке не сказано, откуда цифры («Цифры: сбор из облака от … / API / Chrome»)", "О-02", 1,
                           stroki[0] if stroki else ""))
         for imya, shablon, primechanie in OBYAZATELNYE:
@@ -237,8 +263,9 @@ def proverit(tekst, put="otchet.md", dannye=None, manifest=None, struktura=True)
                 nah.append(_n(NARUSHENIE, "нет раздела «%s»%s" % (imya, " (%s)" % primechanie if primechanie else ""),
                               "О-07" if "прочитано" in imya else "", 1, ""))
                 continue
-            if imya == "Как поднять позиции" and zagolovki and nayden[0][0] != zagolovki[0][0]:
-                nah.append(_n(FLAG, "«Как поднять позиции» не первым разделом", "", nayden[0][0], nayden[0][1]))
+            pervye = [i for i, z in zagolovki if not re.match(r"вывод\b", z, re.I)][:1]
+            if imya == "Как поднять позиции" and [nayden[0][0]] != pervye:
+                nah.append(_n(FLAG, "«Как поднять позиции» не сразу после «Вывода»", "", nayden[0][0], nayden[0][1]))
             if imya == "Как улучшить скилл" and zagolovki and nayden[-1][0] != zagolovki[-1][0]:
                 nah.append(_n(FLAG, "«Как улучшить скилл» не последним разделом", "", nayden[0][0], nayden[0][1]))
             if imya == "Проверки":
@@ -336,7 +363,7 @@ def proverit(tekst, put="otchet.md", dannye=None, manifest=None, struktura=True)
                 if x is None or x < 10:
                     continue
                 if not (varianty(x) & dannye):
-                    nah.append(_n(FLAG, "«%s» не найдено в выгрузках: откуда цифра (сумма, расчёт, память)?" % chto.strip(),
+                    nah.append(_n(FLAG, "«%s» %s: откуда цифра (сумма, расчёт, память)?" % (chto.strip(), NET_V_VYGRUZKAH),
                                   "О-02", i, s))
 
     # Таблицы.
@@ -373,9 +400,95 @@ def proverit(tekst, put="otchet.md", dannye=None, manifest=None, struktura=True)
             for r in ne_ok:
                 if r.get("razdel") and r["razdel"].lower() not in tekst.lower() and \
                         not (r.get("istochnik") and r["istochnik"].split(":")[0].strip().lower() in tekst.lower()):
-                    nah.append(_n(FLAG, "раздел «%s» (%s) не назван в «Что прочитано» или «Чего не было»"
+                    nah.append(_n(FLAG, "раздел «%s» (%s) не назван в «Что прочитано» или «Не проверено»"
                                   % (r["razdel"], r.get("status_tekst") or r.get("status")), "О-07", 1, ""))
     return nah
+
+
+def proverit_klinike(tekst):
+    """Отчёт клинике: одна страница обычными словами, рост виден против начала работы."""
+    nah = [n for n in proverit(tekst, struktura=False) if n["uroven"] == NARUSHENIE]
+    stroki = tekst.splitlines()
+    zagolovki = [re.sub(r"^#+\s*", "", s).strip().lower() for s in stroki if s.startswith("#")]
+    for r in RAZDELY_KLINIKE:
+        if not any(z.startswith(r.lower()) for z in zagolovki):
+            nah.append(_n(NARUSHENIE, "нет раздела «%s»: сказать нечего, значит, одна честная строка" % r, "О-07", 1, ""))
+    period = next((s for s in stroki if s.lower().startswith("период:")), "")
+    if len(PERIOD.findall(period)) < 2:
+        nah.append(_n(NARUSHENIE, "нет строки «Период: … против …» с датами", "О-06", 1, period))
+    tablica = [s for s in stroki if s.startswith("|")]
+    if tablica and not NACHALO.search(tablica[0]):
+        nah.append(_n(NARUSHENIE, "в таблице нет столбца «Когда начали»: рост виден только против начала работы", "О-32",
+                      stroki.index(tablica[0]) + 1, tablica[0]))
+    if not tablica:
+        nah.append(_n(NARUSHENIE, "нет таблицы цифр", "О-32", 1, ""))
+    for i, s in enumerate(stroki, 1):
+        if NEZAPOLNENO.search(s):
+            nah.append(_n(NARUSHENIE, "строка бланка не заполнена: «%s»" % NEZAPOLNENO.search(s).group(0)[:60], "О-06", i, s))
+        if VNUTRENNEE.search(s):
+            nah.append(_n(NARUSHENIE, "внутреннее слово «%s»: клиника его не знает" % VNUTRENNEE.search(s).group(0), "О-32", i, s))
+        if s.startswith("|") and ZVONOK.search(s) and re.search(r"Метрик", s) and not NAZHATIE.search(s):
+            nah.append(_n(NARUSHENIE, "Метрика видит нажатие на номер, а не звонок: так и назвать; звонки и записи "
+                                      "называет клиника", "О-32", i, s))
+        if SOSEDI.search(s):
+            nah.append(_n(NARUSHENIE, "оценка соседей: она остаётся в разборе", "О-32", i, s))
+        if PROGNOZ.search(s) and re.search(r"\d", s) and KLIKI_CHISLO.search(s):
+            nah.append(_n(NARUSHENIE, "прогноз в цифрах клинике не пишем", "О-02", i, s))
+        t = TERMINY.search(s)
+        if t and "(" not in s[t.end():t.end() + 3]:
+            nah.append(_n(FLAG, "термин «%s»: заменить обычными словами или объяснить в скобках" % t.group(0), "О-32", i, s))
+    dlina = len(re.sub(r"[|\-\s]+", " ", tekst))
+    if dlina > DLINA_KLINIKE:
+        nah.append(_n(FLAG, "длиннее одной страницы: %d знаков при пределе %d" % (dlina, DLINA_KLINIKE), "О-32", 1, ""))
+    return nah
+
+
+def proverit_korotko(tekst):
+    """Ответ руководителю: пять строк простыми словами, без прогноза в кликах, внутренних номеров и голых терминов."""
+    nah = [n for n in proverit(tekst, struktura=False) if n["uroven"] == NARUSHENIE]
+    stroki = tekst.splitlines()
+    for i, s in enumerate(stroki, 1):
+        if PROGNOZ_SLOVOM.search(s):
+            nah.append(_n(NARUSHENIE, "прогноз в цифрах руководителю не пишем: он живёт в журнале правок", "О-02", i, s))
+        for t in TERMINY.finditer(s):
+            if "то есть" not in s[t.end():t.end() + 12] and "(" not in s[t.end():t.end() + 3]:
+                nah.append(_n(FLAG, "термин «%s»: заменить обычными словами или сразу объяснить" % t.group(0), "О-32", i, s))
+        for m in NOMER_VNUTRI.finditer(s):
+            nah.append(_n(FLAG, "внутренний номер «%s»: назвать правку словами и адресом" % m.group(0), "О-32", i, s))
+    polnyh = [s for s in stroki if s.strip()]
+    if len(polnyh) > STROK_KOROTKO:
+        nah.append(_n(FLAG, "строк %d, а в ответе до пяти и строка периода" % len(polnyh), "О-32", 1, ""))
+    dlina = len(re.sub(r"\]\([^)\s]*\)", "]", " ".join(polnyh)))   # адреса ссылок человек не читает
+    if dlina > DLINA_KOROTKO:
+        nah.append(_n(FLAG, "длина %d знаков при пределе %d: оставить главное, остальное в отчёт" % (dlina, DLINA_KOROTKO), "О-32", 1, ""))
+    return nah
+
+
+def sverit_s_vygruzkami(tekst, puti):
+    """--dannye у короткого ответа и отчёта клинике -> флаги о переходах, показах и заявках, которых в выгрузках нет."""
+    dannye, faylov = chisla_dannyh(puti)
+    if not faylov:
+        return [_n(FLAG, "по этому пути выгрузок нет: числа не сверены", "О-02", 1, " ".join(str(p) for p in puti))]
+    return [n for n in proverit(tekst, dannye=dannye, struktura=False) if NET_V_VYGRUZKAH in n["pravilo"]]
+
+
+def pechat_nahodok(nah):
+    for n in sorted(nah, key=lambda x: (x["uroven"] != NARUSHENIE, x["stroka"])):
+        print("  [%s] стр. %d%s: %s" % (n["uroven"], n["stroka"], " (%s)" % n["oshibka"] if n["oshibka"] else "", n["pravilo"]))
+        if n["fragment"]:
+            print("      %s" % n["fragment"])
+
+
+def vtoraya_proverka(put, dannye=None, korotko=False):
+    """Проверка части про Google и ответы нейросетей. Отдельным процессом: у папок свои модули lib."""
+    skript = Path(__file__).resolve().parent.parent / "google" / "scripts" / "proverka_otcheta.py"
+    if not skript.exists():
+        return 0, "Проверка части Google не запускалась: нет %s." % skript
+    komanda = [sys.executable, str(skript), str(put)] + (["--korotko"] if korotko else [])
+    if dannye and not korotko:
+        komanda += ["--dannye"] + [str(d) for d in dannye]
+    r = subprocess.run(komanda, capture_output=True, text=True, encoding="utf-8")
+    return r.returncode, (r.stdout + r.stderr).strip()
 
 
 def main(argv=None):
@@ -387,14 +500,33 @@ def main(argv=None):
     ap = argparse.ArgumentParser(description="Линтер отчёта разбора: источник и период цифр, шум, обещания.")
     ap.add_argument("otchet", help="seo/razbory/ГГГГ-ММ-ДД/otchet.md")
     ap.add_argument("--dannye", nargs="+", help="папки или файлы выгрузок для сверки чисел "
-                    "(по умолчанию seo/dannye/ГГГГ-ММ месяца отчёта и прошлого, seo/zamery и папка разбора)")
+                    "(по умолчанию seo/dannye/ГГГГ-ММ месяца отчёта и прошлого, seo/zamery и папка разбора; "
+                    "с --korotko и --klinike сверяем, только если ключ указан)")
     ap.add_argument("--bez-sverki", action="store_true", help="не сверять числа с выгрузками")
     ap.add_argument("--manifest", nargs="+", help="manifest.json выгрузок (по умолчанию все в seo/dannye/ГГГГ-ММ месяца отчёта)")
     ap.add_argument("--bez-struktury", action="store_true", help="не проверять разделы (для записки и других текстов)")
-    ap.add_argument("--json", action="store_true")
+    ap.add_argument("--korotko", action="store_true", help="короткий ответ руководителю: без шапки, разделов и таблиц")
+    ap.add_argument("--klinike", action="store_true", help="отчёт клинике: seo/otchety/ГГГГ-ММ-ДД.md по бланку otchet-klinike.md")
+    ap.add_argument("--json", action="store_true", help="только первая проверка, в JSON")
     a = ap.parse_args(argv)
     put = Path(a.otchet)
     tekst = put.read_text(encoding="utf-8")
+    if a.korotko:
+        nah = proverit_korotko(tekst) + (sverit_s_vygruzkami(tekst, a.dannye) if a.dannye else [])
+        narusheniy = sum(1 for n in nah if n["uroven"] == NARUSHENIE)
+        print("Ответ руководителю %s: нарушений %d, флагов %d." % (put, narusheniy, len(nah) - narusheniy))
+        pechat_nahodok(nah)
+        kod, vyvod = vtoraya_proverka(put, korotko=True)
+        print("\n" + vyvod)
+        return 3 if narusheniy or kod else 0
+    if a.klinike:
+        nah = proverit_klinike(tekst) + (sverit_s_vygruzkami(tekst, a.dannye) if a.dannye else [])
+        narusheniy = sum(1 for n in nah if n["uroven"] == NARUSHENIE)
+        print("Отчёт клинике %s: нарушений %d, флагов %d." % (put, narusheniy, len(nah) - narusheniy))
+        pechat_nahodok(nah)
+        kod, vyvod = vtoraya_proverka(put, korotko=True)
+        print("\n" + vyvod)
+        return 3 if narusheniy or kod else 0
     segodnya = data_otcheta(put, tekst)
     seo = put.resolve().parent.parent.parent
     mesyacy = [segodnya.strftime("%Y-%m"), date(segodnya.year - (segodnya.month == 1), (segodnya.month - 2) % 12 + 1, 1).strftime("%Y-%m")]
@@ -426,12 +558,13 @@ def main(argv=None):
     else:
         print("Линтер %s: нарушений %d, флагов %d (числа сверены с %d файлами выгрузок, manifest: %d)."
               % (put, narusheniy, len(nah) - narusheniy, faylov, len(m_puti)))
-        for n in sorted(nah, key=lambda x: (x["uroven"] != NARUSHENIE, x["stroka"])):
-            print("  [%s] стр. %d%s: %s" % (n["uroven"], n["stroka"], " (%s)" % n["oshibka"] if n["oshibka"] else "", n["pravilo"]))
-            if n["fragment"]:
-                print("      %s" % n["fragment"])
+        pechat_nahodok(nah)
         if narusheniy:
             print("Отчёт не уходит: поправить нарушения (spravochnik/oshibki-modeli.md).")
+        if not a.bez_struktury:
+            kod, vyvod = vtoraya_proverka(put, puti)
+            print("\n" + vyvod)
+            return 3 if narusheniy or kod else 0
     return 3 if narusheniy else 0
 
 

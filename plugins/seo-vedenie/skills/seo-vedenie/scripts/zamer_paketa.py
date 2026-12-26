@@ -10,11 +10,19 @@
   прошлом окне;
 - суммы кликов и показов и позиция с весом показов по страницам пакета
   и контрольным страницам из дневных рядов (дата × страница);
+- контрольная страница, которую саму правили внутри окон (это видно по
+  журналу), из сравнения выходит: на маленьком сайте следующую услугу берут,
+  не дожидаясь суда;
 - вердикт lib/zamer.py sud_paketa: рост, падение, шум (не отличить от
   шума), мало данных (меньше 100 кликов и 1000 показов или меньше трёх
   контрольных), не измеримо (событие в окне, значимое плацебо), нет данных
   (ряд не покрывает окно или в нём пропущены дни между двумя выгрузками:
   неизвестно, а не ноль);
+- в окно попали новогодние (31.12–08.01) или майские (01.05–09.05) праздники
+  либо обновление поисковика из sobytiya.csv: «рано судить», итог даёт
+  следующий срок пакета (для декабря и января это февраль). На последнем
+  сроке праздники только замечание: их прошли и пакет, и контроль. Падение
+  сильнее контроля показываем сразу;
 - условие отката по умолчанию (T5-10): цифра пакета на треть ниже «до» при
   |z| ≥ 2. Своё условие из журнала печатается рядом для человека.
 
@@ -52,8 +60,11 @@ from lib import zamer  # noqa: E402
 from lib import zhurnal  # noqa: E402
 
 SLOVA = {"rost": "рост", "padenie": "падение", "shum": "шум (не отличить от шума)", "malo_dannyh": "мало данных",
-         "ne_izmerimo": "не измеримо", "net_dannyh": "нет данных", "zhdem_robota": "ждём робота", "rano": "рано"}
-ITOGOVYE = ("rost", "padenie", "shum", "malo_dannyh", "ne_izmerimo")  # такие пишутся в журнал
+         "ne_izmerimo": "не измеримо", "net_dannyh": "нет данных", "zhdem_robota": "ждём робота", "rano": "рано",
+         "rano_sudit": "рано судить"}
+ITOGOVYE = ("rost", "padenie", "shum", "malo_dannyh", "ne_izmerimo", "rano_sudit")  # такие пишутся в журнал
+PRAZDNIKI = (("новогодние праздники", (12, 31), (1, 8)), ("майские праздники", (5, 1), (5, 9)))
+PROHODIT = re.compile(r"праздник|апдейт|обновлени", re.I)  # помеха кончается сама: ждём следующий срок
 OTKAT_DOLYA = 1 / 3
 DYRA_DNEY = 3  # столько дней подряд без единой строки: пропуск между выгрузками, а не ноль
 DOGRUZIT = {"Яндекс": "search_export.sh отдаёт прошлые даты", "Google": "gsc.py perf --dims date,page отдаёт прошлые даты"}
@@ -170,6 +181,32 @@ def sobytiya_v_okne(faily, pk, nachalo, konec, paket):
     return rez
 
 
+def prazdniki_v_okne(okno):
+    """Новогодние и майские праздники, задевшие окно «до» или «после».
+
+    Спрос в эти дни падает у разных услуг по-разному, контроль снимает это не до конца."""
+    rez = []
+    for god in range(okno["do"][0].year - 1, okno["posle"][1].year + 1):
+        for imya, s, po in PRAZDNIKI:
+            nachalo = date(god, *s)
+            konec = date(god + (po < s), *po)
+            if any(nachalo <= b and konec >= a for a, b in (okno["do"], okno["posle"])):
+                rez.append("%s %s–%s" % (imya, nachalo.strftime("%d.%m"), konec.strftime("%d.%m.%Y")))
+    return rez
+
+
+def pravlennyy_kontrol(paket, pk, okno):
+    """Контрольные страницы, которые сами правили внутри окон -> {ключ: (номер правки, выложено)}.
+
+    Правка мешает со дня выкладки до дня, когда её увидел робот: такая страница уже не мерило."""
+    rez = {}
+    for k in sorted(paket["kontrol_klyuchi"]):
+        for nomer, vylozheno, robot in paket.get("kontrol_pravki", {}).get(k, []):
+            if vylozheno <= okno["posle"][1] and max(vylozheno, robot.get(pk) or vylozheno) >= okno["do"][0]:
+                rez.setdefault(k, (nomer, vylozheno))
+    return rez
+
+
 def otkat_po_umolchaniyu(sud):
     """Цифра пакета на треть ниже «до» при |z| ≥ 2 -> True; посчитать нельзя -> None."""
     p = sud.get("paket")
@@ -187,7 +224,10 @@ def sudit(paket, pk, n, segodnya, dannye, sobytiya_faily):
         return rez
     nachalo = paket["robot"].get(pk)
     if nachalo is None:
-        rez.update(kod="zhdem_robota", prichina="нет даты «робот увидел» у всех правок пакета (%s)" % pk)
+        ne_vnesli = paket.get("ne_vnesli", [])
+        rez.update(kod="zhdem_robota", prichina="нет даты «робот увидел» у всех правок пакета (%s)" % pk + (
+            "; не выложены %s: прошла неделя после срока, закрой их с итогом «снята», тогда судим внесённое" % ", ".join(ne_vnesli)
+            if ne_vnesli else ""))
         return rez
     srok = nachalo + timedelta(days=n)
     polnye = srok + timedelta(days=zamer.ZAPAS_DANNYH)
@@ -210,7 +250,12 @@ def sudit(paket, pk, n, segodnya, dannye, sobytiya_faily):
         rez.update(kod="net_dannyh", prichina="ряд %s..%s не покрывает окна %s..%s: неизвестно, а не ноль" % (
             pokrytie[0], pokrytie[1], okno["do"][0], okno["posle"][1]))
         return rez
-    k_p, k_k = paket["klyuchi"], paket["kontrol_klyuchi"]
+    vyshli = pravlennyy_kontrol(paket, pk, okno)
+    k_p, k_k = paket["klyuchi"], paket["kontrol_klyuchi"] - set(vyshli)
+    if vyshli:
+        rez["vyshli_iz_kontrolya"] = sorted(vyshli)
+        rez["zamechaniya"].append("из сравнения вышли, их самих правили внутри окон: %s; контрольных осталось %d" % (
+            ", ".join("%s (%s, %s)" % (k, n, d.isoformat()) for k, (n, d) in sorted(vyshli.items())), len(k_k)))
     dyry, korotkie = propuski(fayly_ryada, k_p | k_k, okno["do"], okno["posle"])
     if dyry:
         rez.update(kod="net_dannyh", prichina="в ряду нет дней %s: неизвестно, а не ноль. Догрузить: %s" % (
@@ -231,8 +276,19 @@ def sudit(paket, pk, n, segodnya, dannye, sobytiya_faily):
     else:
         rez["zamechaniya"].append("плацебо: ряд начинается %s, позже окна %s" % (pokrytie[0], placebo["do"][0]))
     sob = sobytiya_v_okne(sobytiya_faily, pk, okno["do"][0], okno["posle"][1], paket["nomer"])
-    sud = zamer.sud_paketa(p, k, len(k_k), pl, sob)
+    prazdniki = prazdniki_v_okne(okno)
+    prohodit = prazdniki + [x for x in sob if PROHODIT.search(x)]
+    dalshe = [x for x in paket["dni"] if x > n]
+    meshaet = [x for x in sob if not PROHODIT.search(x) or (not dalshe and "праздник" not in x.lower())]
+    sud = zamer.sud_paketa(p, k, len(k_k), pl, meshaet)
     svoi = rez["zamechaniya"]
+    if prohodit and dalshe and sud["kod"] in ("rost", "shum"):
+        sud["prichina"] = "в окне %s; пока выходит «%s», судим на D+%d, %s" % (
+            "; ".join(prohodit), sud["vyvod"], min(dalshe), (nachalo + timedelta(days=min(dalshe))).isoformat())
+        sud.update(kod="rano_sudit", vyvod=SLOVA["rano_sudit"], itog_zhurnala=SLOVA["rano_sudit"])
+    elif prazdniki:
+        svoi.append("в окне %s: их прошли и пакет, и контрольные, но услуги проседают по-разному; "
+                    "вывод говорим с этой оговоркой" % "; ".join(prazdniki))
     rez.update(sud)
     rez["zamechaniya"] = svoi + list(sud.get("zamechaniya", []))
     rez["summy"] = {"paket": p, "kontrol": k}
@@ -277,11 +333,19 @@ def zapusk(a):
         if faily:
             dannye[pk] = zagruzit(faily, a.brend)
 
-    pakety = {}
+    vykladki = {}  # все выкладки журнала, ремонт тоже: по ним видно, какую контрольную страницу правили
+    for s in sost:
+        for u in s["adresa"] if s["vylozheno"] else ():
+            vykladki.setdefault(tablicy.klyuch_adresa(u), []).append((s["nomer"], s["vylozheno"], s["robot"]))
+
+    pakety, ne_vnesli = {}, {}
     for p, s in zip(pravki, sost):
         if not s["paket"] or s["bez_zamera"]:
             continue
         if a.paket and s["paket"] not in a.paket:
+            continue
+        if s["zakryta"] and not s["vylozheno"]:  # «снята»: проект не внёс, судим внесённое
+            ne_vnesli.setdefault(s["paket"], set()).update(tablicy.klyuch_adresa(u) for u in s["adresa"])
             continue
         if not a.paket and s["zakryta"]:
             continue
@@ -299,13 +363,16 @@ def zapusk(a):
                 z["poiskoviki"].append(pk)
     for z in pakety.values():
         vyl = [s for _, s in z["pravki"] if s["vylozheno"]]
+        z["ne_vnesli"] = [s["nomer"] for _, s in z["pravki"] if not s["vylozheno"]] if vyl else []
         for pk in z["poiskoviki"]:
             nuzhen = [s for s in vyl if pk in s["poiskoviki"]]
             daty = [s["robot"].get(pk) for s in nuzhen]
             z["robot"][pk] = max(daty) if nuzhen and all(daty) and len(nuzhen) == len(
                 [s for _, s in z["pravki"] if pk in s["poiskoviki"]]) else None
-        z["klyuchi"] = {tablicy.klyuch_adresa(u) for u in z["stranicy"]}
+        vnesli = {tablicy.klyuch_adresa(u) for _, s in z["pravki"] for u in s["adresa"]}
+        z["klyuchi"] = {tablicy.klyuch_adresa(u) for u in z["stranicy"]} - (ne_vnesli.get(z["nomer"], set()) - vnesli)
         z["kontrol_klyuchi"] = {tablicy.klyuch_adresa(u) for u in z["kontrol"]} - z["klyuchi"]
+        z["kontrol_pravki"] = {k: vykladki[k] for k in z["kontrol_klyuchi"] if k in vykladki}
 
     bez_paketa = [{"nomer": s["nomer"], "stranica": s["stranica"], "vylozheno": s["vylozheno"]}
                   for p, s in zip(pravki, sost)

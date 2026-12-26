@@ -1,6 +1,6 @@
 {
   "name": "google-search-console",
-  "version": "1.0.0",
+  "version": "1.1.1",
   "description": "Google Search Console API (performance, URL Inspection, sitemaps) + PageSpeed Insights / CrUX. Read-only, stdlib Python.",
   "author": {
     "name": "Ilya Sorokin"

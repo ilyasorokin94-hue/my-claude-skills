@@ -5,9 +5,16 @@
 #        --out <папка seo/dannye/ГГГГ-ММ/api-ДД базы клиники> \
 #        [--goals 'id,id'] [--gsc-site <домен>] [--region <id Вордстата>] \
 #        [--phrases 'фраза1;фраза2'] [--date2 ГГГГ-ММ-ДД] [--arhiv <папка архива> | --arhiv net]
+#        [--reklama]
 #
-# Нужны токены API-скиллов в окружении (YANDEX_WEBMASTER_TOKEN, YANDEX_METRIKA_TOKEN,
-# YANDEX_AI_API_KEY, GSC_SERVICE_ACCOUNT_FILE или _JSON). Ключи не выводятся.
+# --reklama: у клиники в Директе включены «динамические места». Запросы и страницы
+# Вебмастера тогда снимаются без купленных кликов, но с бесплатными, которые ушли на эти
+# места. Без ключа берётся только обычная выдача: у такой клиники она покажет падение,
+# которого нет. День смены запиши в журнал: дни до и после между собой не сравниваем.
+#
+# Ключи берут сами API-скиллы: из окружения, из своей папки config/ или из общего файла
+# Яндекса ~/.config/yandex-oauth/.env (один ключ на Вебмастер и Метрику). Скрипт только
+# спрашивает скилл, видит ли тот свой ключ. Ключи не читаются и не выводятся.
 # Чего нет в API (запрос индексации в Google, ссылки и статистика сканирования Google,
 # часть отчётов Вебмастера), скрипт не трогает: это Chrome по компасу 2.
 #
@@ -22,6 +29,7 @@ set -u
 S="${S:-$HOME/.claude/skills}"
 SKR="$(cd "$(dirname "$0")" && pwd)"
 HOST="" COUNTER="" BRAND="" OUT="" GOALS="" GSC="" REGION="" PHRASES="" DATE2="" ARHIV=""
+MESTA="${MESTA:-WEB_LOCATION}"
 while [ $# -gt 0 ]; do
     case "$1" in
         --host) HOST="$2"; shift 2 ;;
@@ -34,6 +42,7 @@ while [ $# -gt 0 ]; do
         --phrases) PHRASES="$2"; shift 2 ;;
         --date2) DATE2="$2"; shift 2 ;;
         --arhiv) ARHIV="$2"; shift 2 ;;
+        --reklama) MESTA="ALL_LOCATIONS_ORGANIC"; shift ;;
         *) echo "неизвестный параметр: $1" >&2; exit 2 ;;
     esac
 done
@@ -107,12 +116,37 @@ po_dnyam() {
         --period-tekst "последние 14 дней кабинета на $SNYATO, по дням" --host-status "$HS"
 }
 
+# klyuch_est <скилл>: видит ли скилл свой ключ. Причина отказа остаётся в PRICHINA.
+klyuch_est() {
+    PRICHINA=""
+    [ -d "$S/$1" ] || { PRICHINA="скилла $1 нет"; return 1; }
+    case "$1" in
+        google-search-console)
+            PRICHINA=$( cd "$S/$1" && python3 -c 'import sys
+sys.path.insert(0, "scripts")
+import gsc
+try:
+    gsc.load_service_account()
+except Exception as e:
+    sys.exit(str(e))' 2>&1 ) && return 0 ;;
+        yandex-wordstat)
+            [ -z "${YANDEX_AI_API_KEY:-}" ] || return 0
+            grep -q '^YANDEX_AI_API_KEY=.' "$S/$1/config/.env" 2>/dev/null \
+                && ! grep -q 'injected-by-proxy' "$S/$1/config/.env" && return 0
+            PRICHINA="нет ключа YANDEX_AI_API_KEY" ;;
+        *)
+            PRICHINA=$( cd "$S/$1/scripts" && sh -c '. ./common.sh; load_config' 2>&1 >/dev/null ) && return 0 ;;
+    esac
+    PRICHINA=$(printf '%s' "$PRICHINA" | head -1)
+    return 1
+}
+
 propusk() {  # propusk <раздел> <источник> <причина>
     python3 "$SKR/arhiv_dannyh.py" zapis --papka "$OUT" --razdel "$1" --istochnik "$2" --fayl - \
         --status propushcheno --prichina "$3"
 }
 
-if [ -n "${YANDEX_WEBMASTER_TOKEN:-}" ]; then
+if klyuch_est yandex-webmaster; then
     W="$S/yandex-webmaster"
     ( cd "$W" || exit
       shag yandex-sayt "Вебмастер: статус данных сайта" h8 bash scripts/host_info.sh --host "$HOST"
@@ -135,17 +169,17 @@ if [ -n "${YANDEX_WEBMASTER_TOKEN:-}" ]; then
       zapis yandex-zaprosy-po-dnyam "Вебмастер API: queries_history.sh" yandex-vse-zaprosy-po-dnyam.tsv "$H1" "$D2" --host-status "$HS"
 
       shag yandex-zaprosy-14dn "Вебмастер: запросы за 14 дней (суммы)" t5 \
-          bash scripts/query_analytics.sh --host "$HOST" --text-indicator QUERY --limit 500 --no-cache
+          bash scripts/query_analytics.sh --host "$HOST" --text-indicator QUERY --search-location "$MESTA" --limit 500 --no-cache
       vzyat yandex-zaprosy-14dn "cache/host_*${HOST}*/queries/analytics_*.tsv" yandex-zaprosy-14dn.tsv
       zapis yandex-zaprosy-14dn "Вебмастер API: query_analytics.sh, запросы" yandex-zaprosy-14dn.tsv "" "" \
-          --period-tekst "последние 14 дней кабинета на $SNYATO, суммы" --host-status "$HS"
+          --period-tekst "последние 14 дней кабинета на $SNYATO, суммы, места $MESTA" --host-status "$HS"
       po_dnyam yandex-zaprosy-14dn yandex-frazy-po-dnyam yandex-frazy-po-dnyam.tsv "каждый запрос"
 
       shag yandex-stranicy-14dn "Вебмастер: страницы за 14 дней (суммы)" t5 \
-          bash scripts/query_analytics.sh --host "$HOST" --text-indicator URL --limit 500 --no-cache
+          bash scripts/query_analytics.sh --host "$HOST" --text-indicator URL --search-location "$MESTA" --limit 500 --no-cache
       vzyat yandex-stranicy-14dn "cache/host_*${HOST}*/queries/analytics_*.tsv" yandex-stranicy-14dn.tsv
       zapis yandex-stranicy-14dn "Вебмастер API: query_analytics.sh, страницы" yandex-stranicy-14dn.tsv "" "" \
-          --period-tekst "последние 14 дней кабинета на $SNYATO, суммы" --host-status "$HS"
+          --period-tekst "последние 14 дней кабинета на $SNYATO, суммы, места $MESTA" --host-status "$HS"
       po_dnyam yandex-stranicy-14dn yandex-stranicy-po-dnyam yandex-stranicy-po-dnyam.tsv "каждая страница"
 
       shag yandex-v-poiske "Вебмастер: страницы в поиске" t6 bash scripts/insearch.sh --host "$HOST" --action history --date-from "$P1"
@@ -166,11 +200,11 @@ if [ -n "${YANDEX_WEBMASTER_TOKEN:-}" ]; then
       zapis yandex-pereobhod "Вебмастер API: recrawl.sh quota" - "" ""
     ) 2>&1 | log
 else
-    echo "Вебмастер: токена нет, шаги Я1-Я12 в Chrome" | log
-    propusk yandex "Вебмастер API" "токена нет: шаги Я1-Я12 в Chrome" | log
+    echo "Вебмастер: ключа нет ($PRICHINA), шаги Я1-Я12 в Chrome" | log
+    propusk yandex "Вебмастер API" "ключа нет: шаги Я1-Я12 в Chrome" | log
 fi
 
-if [ -n "${YANDEX_METRIKA_TOKEN:-}" ] && [ -n "$COUNTER" ]; then
+if klyuch_est yandex-metrika && [ -n "$COUNTER" ]; then
     ( cd "$S/yandex-metrika" || exit
       for P in "$D1 $D2" "$P1 $P2"; do
           set -- $P
@@ -191,11 +225,11 @@ if [ -n "${YANDEX_METRIKA_TOKEN:-}" ] && [ -n "$COUNTER" ]; then
           --parametry "выборка Метрики: не проверялась"
     ) 2>&1 | log
 else
-    echo "Метрика: нет токена или номера счётчика, шаги в Chrome" | log
-    propusk metrika "Метрика API" "нет токена или номера счётчика: шаги в Chrome" | log
+    echo "Метрика: ${PRICHINA:-нет номера счётчика}, шаги в Chrome" | log
+    propusk metrika "Метрика API" "нет ключа или номера счётчика: шаги в Chrome" | log
 fi
 
-if [ -n "${GSC_SERVICE_ACCOUNT_FILE:-}${GSC_SERVICE_ACCOUNT_JSON:-}" ]; then
+if klyuch_est google-search-console; then
     ( cd "$S/google-search-console" || exit
       shag google-zaprosy "Search Console: запросы, сравнение периодов, бренд отдельно" h12 \
           python3 scripts/gsc.py perf --site "$GSC" --start "$D1" --end "$D2" --compare ${BRAND:+--brand "$BRAND"}
@@ -219,11 +253,11 @@ if [ -n "${GSC_SERVICE_ACCOUNT_FILE:-}${GSC_SERVICE_ACCOUNT_JSON:-}" ]; then
       zapis google-sitemap "Search Console API: gsc.py sitemaps" - "" ""
     ) 2>&1 | log
 else
-    echo "Search Console: ключа нет, шаги G1-G9 в Chrome" | log
+    echo "Search Console: ключа нет ($PRICHINA), шаги G1-G9 в Chrome" | log
     propusk google "Search Console API" "ключа нет: шаги G1-G9 в Chrome" | log
 fi
 
-if [ -n "${YANDEX_AI_API_KEY:-}" ] && [ -n "$REGION" ] && [ -n "$PHRASES" ]; then
+if [ -n "$REGION" ] && [ -n "$PHRASES" ] && klyuch_est yandex-wordstat; then
     ( cd "$S/yandex-wordstat" || exit
       sec "Вордстат, регион $REGION"
       : > "$OUT/log/vordstat.txt"
