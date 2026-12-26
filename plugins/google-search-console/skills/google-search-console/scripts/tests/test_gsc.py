@@ -98,6 +98,8 @@ class PerfTests(unittest.TestCase):
                 return {"rows": [{"clicks": 10, "impressions": 200, "ctr": 0.05, "position": 12.0}]}
             if body["dimensions"] == ["brandedClassification"]:
                 raise gsc.GscHttpError(400, "not enough data")
+            if body["dimensions"] == ["date"]:
+                return {"rows": [{"keys": [body["endDate"]], "clicks": 1, "impressions": 9, "position": 5.0}]}
             return {"rows": [
                 {"keys": ["клиника ромашка"], "clicks": 5, "impressions": 20, "ctr": 0.25, "position": 1.2},
                 {"keys": ["имплантация цена"], "clicks": 1, "impressions": 90, "ctr": 0.01, "position": 18.0}]}

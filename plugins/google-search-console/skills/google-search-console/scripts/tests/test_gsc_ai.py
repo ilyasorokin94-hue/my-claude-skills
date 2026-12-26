@@ -257,6 +257,23 @@ class PerfTests(unittest.TestCase):
         _, ekran, _ = zapusk(g, "quickwins", "--site", "example.ru", "--start", "2026-04-01", "--end", "2026-06-20")
         self.assertIn("До 27.04.2026 Google записывал показы и место с искажением", ekran)
 
+    def test_pustoy_hvost_ne_padenie(self):
+        konec = date.today() - timedelta(days=6)              # Google задержался на три дня
+        g = Google().pokazy((konec - timedelta(days=90)).isoformat(), konec.isoformat(), "/", kliki=10, pokazy=100)
+        for komanda in (["perf", "--compare", "--days", "7"], ["why", "--days", "7"], ["trend", "--weeks", "8"]):
+            _, ekran, _ = zapusk(g, komanda[0], "--site", "example.ru", *komanda[1:])
+            self.assertIn("период сдвинут", ekran, komanda)
+        _, ekran, _ = zapusk(g, "perf", "--site", "example.ru", "--compare", "--days", "7")
+        self.assertIn("Сдвиг кликов +0", ekran)
+        _, ekran, _ = zapusk(g, "perf", "--site", "example.ru", "--compare", "--days", "7",
+                             "--end", (date.today() - timedelta(days=3)).isoformat())
+        self.assertIn("сдвигу не верить", ekran)
+
+    def test_obryv_dannyh(self):
+        g = Google().pokazy("2026-04-01", "2026-06-20", kliki=1, pokazy=20)
+        _, ekran, _ = zapusk(g, "perf", "--site", "example.ru", "--compare")
+        self.assertIn("ни одного показа", ekran)
+
 
 if __name__ == "__main__":
     unittest.main()

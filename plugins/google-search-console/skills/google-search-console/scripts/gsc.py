@@ -459,6 +459,26 @@ def last_full_day(site, end, args) -> date | None:
     return date.fromisoformat(first[:10]) - timedelta(days=1) if first else None
 
 
+def po_dannym(site: str, start: date, end: date, args) -> tuple:
+    """Период до последнего дня, который Google уже отдал: пустой хвост иначе выглядит падением."""
+    if getattr(args, "fresh", False):
+        return start, end
+    dni = [r["keys"][0] for r in analytics(site, end - timedelta(days=9), end, ["date"], [], args) if r.get("impressions")]
+    if not dni:
+        print(f"ВНИМАНИЕ: с {ru(end - timedelta(days=9))} по {ru(end)} у сайта нет ни одного показа. Это обрыв данных или "
+              "закрытый сайт, а не обычное падение: проверить inspect, robots.txt и права на ресурс")
+        return start, end
+    last = date.fromisoformat(max(dni))
+    if last >= end:
+        return start, end
+    if args.end:
+        print(f"ВНИМАНИЕ: Google отдал данные только по {ru(last)}, хвост периода пустой, сдвигу не верить. "
+              f"Повторить с --end {last}")
+        return start, end
+    print(f"Google отдал данные только по {ru(last)}: период сдвинут, чтобы пустые дни не выглядели падением")
+    return start - (end - last), last
+
+
 def fmt_row(r: dict) -> tuple:
     return (int(r.get("clicks", 0)), int(r.get("impressions", 0)),
             round(100 * r.get("ctr", 0.0), 1), round(r.get("position", 0.0), 1))
@@ -506,6 +526,7 @@ def cmd_sites(args) -> int:
 def cmd_perf(args) -> int:
     site = resolve_site(args.site)
     start, end = date_range(args)
+    start, end = po_dannym(site, start, end, args)
     dims = [d.strip() for d in args.dims.split(",") if d.strip()]
     filters = build_filters(args)
     tot = totals(site, start, end, filters, args)
@@ -647,6 +668,8 @@ def ai_rows(site, start, end, by, filters, args) -> tuple:
 def cmd_ai(args) -> int:
     site = resolve_site(args.site)
     start, end = date_range(args)
+    if args.compare:
+        start, end = po_dannym(site, start, end, args)
     start = ai_period(start, end)
     filters = build_filters(args)
     prev = previous(start, end) if args.compare else None
@@ -697,6 +720,7 @@ def cmd_ai(args) -> int:
 def cmd_why(args) -> int:
     site = resolve_site(args.site)
     start, end = date_range(args)
+    start, end = po_dannym(site, start, end, args)
     prev = previous(start, end)
     filters = build_filters(args)
     days = (end - start).days + 1
@@ -779,6 +803,7 @@ def cmd_trend(args) -> int:
     site = resolve_site(args.site)
     end = date.fromisoformat(args.end) if args.end else date.today() - timedelta(days=3)
     start = end - timedelta(days=7 * args.weeks - 1)
+    start, end = po_dannym(site, start, end, args)
     rows = weeks(analytics(site, start, end, ["date"], build_filters(args), args), end, args.weeks)
     events, fresh = load_events()
     metric = {"clicks": 1, "impressions": 2}[args.metric]

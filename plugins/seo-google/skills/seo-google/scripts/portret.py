@@ -81,6 +81,7 @@ SLUCHAY = re.compile(         # история одного пациента ч�
     r"\bпациент(?:ка|у|ке|ки|а)?\b|был[аои]?\s+(?:завершен|установлен|проведен|сделан|выполнен)|\bпровели\b|"
     r"\bустановили\b|обратил(?:ся|ась)", re.I)
 RUBLI = re.compile(r"₽|\bруб", re.I)
+PUSTOE_100 = re.compile(r"гаранти\w*\s+(?:на\s+)?100\s*%|100\s*%(?:-\w+)?(?:\s+гаранти\w*)?", re.I)  # обещание, а не факт
 EDINICY = (
     ("%", r"%"), ("годы", r"лет\b|год(?:а|ы|ов)?\b"), ("месяцы", r"месяц\w*|мес\."), ("недели", r"недел\w*"),
     ("дни", r"д(?:ень|ня|ней)\b|сут\w*"), ("часы", r"час(?:а|ов)?\b"), ("минуты", r"минут\w*|мин\."),
@@ -141,12 +142,12 @@ def priznaki(d, goroda=()):
         "slov": d["slov"], "cen": len(ceny), "tri_ceny": len(ceny) >= 3,
         "cena_rano": bool(ceny) and ceny[0][1] <= len(tekst) / 3,
         "gorod": _est_gorod(shapka, goroda), "cena_v_zagolovke": bool(CENA_SLOVO.search(shapka)),
-        "stazh": bool(STAZH.search(vse)), "otvet_srazu": bool(re.search(r"\d", vverhu)),
+        "stazh": bool(STAZH.search(vse)), "otvet_srazu": bool(re.search(r"\d", PUSTOE_100.sub(" ", vverhu))),
         "voprosov": len(st.voprosy(d["podzagolovki"])), "tablic": d["tablic"], "foto": len(d["kartinki"]),
         "video": d["video"], "etapy": bool(re.search(r"\bэтап", tekst, re.I)),
         "protiv": bool(re.search(r"противопоказ|кому нельзя|когда нельзя", tekst, re.I)),
-        "garantiya": "гарант" in vse.lower(), "rassrochka": bool(re.search(r"рассрочк|в кредит", vse, re.I)),
-        "raboty": bool(re.search(r"до и после|наши работы|примеры работ|результаты работ|фото до", vse, re.I)),
+        "garantiya": "гарант" in PUSTOE_100.sub(" ", vse).lower(), "rassrochka": bool(re.search(r"рассрочк|в кредит", vse, re.I)),
+        "raboty": bool(re.search(r"до и после|наши работы|случаи пациент|истории пациент|примеры работ|результаты работ|фото до", vse, re.I)),
         "otzyvy": bool(re.search(r"\bотзыв", vse, re.I)), "licenziya": "лиценз" in vse.lower(),
         "adres": bool(ADRES.search(vse)), "telefon": any(h.lower().startswith("tel:") for h, _, _ in d["ssylki"]),
         "data": bool(DATA.search(tekst)),

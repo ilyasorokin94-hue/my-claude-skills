@@ -133,6 +133,12 @@ class Sravnenie(unittest.TestCase):
         self.assertFalse(any("ухаживать" in x[0] for x in t), t)
         self.assertEqual([], p.temy_sosedey(self.sosedi[:1], []))
 
+    def test_sto_procentov_ne_otvet_i_ne_garantiya(self):
+        pusto = p.PUSTOE_100.sub(" ", "Безболезненно, гарантия 100 %. Даём 100% гарантию.")
+        self.assertNotRegex(pusto, r"\d")
+        self.assertNotIn("гарант", pusto.lower())
+        self.assertIn("гарантия 3 года", p.PUSTOE_100.sub(" ", "гарантия 3 года"))
+
 
 class Zapusk(unittest.TestCase):
     def zapusk(self, stroki, otvety, *klyuchi):
