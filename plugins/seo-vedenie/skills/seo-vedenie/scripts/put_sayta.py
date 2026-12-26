@@ -305,9 +305,17 @@ def novye_ryady(d, vhod):
     return [novyy_ryad(k) for k in d["vhody"][vhod]["poryadok"]]
 
 
+def fayl_puti(put):
+    """Файл пути. Назвали папку (базу клиники или её seo): берём put.tsv внутри."""
+    put = Path(put)
+    if put.is_dir():
+        return put / "put.tsv" if put.name == "seo" else put / "seo" / "put.tsv"
+    return put
+
+
 def prochitat(put):
     """seo/put.tsv -> (шапка {путь, сайт, вход, начат}, строки)."""
-    put = Path(put)
+    put = fayl_puti(put)
     if not put.exists():
         raise OshibkaPuti("нет файла %s: заведите командой nachat" % put)
     shapka, telo = {}, []
@@ -688,7 +696,7 @@ def k_svod(d, a):
     puti = []
     for x in a.sayty or []:
         imya, znak, put = x.partition("=")
-        puti.append((imya.strip(), Path(put)) if znak else ("", Path(x)))  # имя возьмём из шапки файла
+        puti.append((imya.strip(), fayl_puti(put)) if znak else ("", fayl_puti(x)))  # имя возьмём из шапки файла
     if a.spisok:
         import storozh  # только здесь: сторож сам зовёт этот скрипт
         puti += [(k["klinika"], Path(k["baza"]) / "seo" / "put.tsv") for k in storozh.spisok_klinik(a.spisok)]
@@ -756,7 +764,7 @@ def main(argv=None):
     def komanda(imya, func, opisanie, put=True):
         p = pod.add_parser(imya, help=opisanie)
         if put:
-            p.add_argument("put", help="seo/put.tsv в базе клиники")
+            p.add_argument("put", help="seo/put.tsv в базе клиники или сама папка базы")
         p.add_argument("--segodnya", help="дата ГГГГ-ММ-ДД (по умолчанию сегодня)")
         p.set_defaults(func=func)
         return p
@@ -788,6 +796,8 @@ def main(argv=None):
     a.segodnya = tablicy.data_iz(a.segodnya) if a.segodnya else date.today()
     if a.segodnya is None:
         ap.error("--segodnya: нужна дата ГГГГ-ММ-ДД")
+    if getattr(a, "put", None):
+        a.put = fayl_puti(a.put)
     try:
         return a.func(istochnik(), a)
     except OshibkaPuti as e:

@@ -394,6 +394,21 @@ class Fayl(Put):
         self.assertEqual(tiho(["nachat", str(self.papka / "x.tsv"), "--vhod", "ж"])[0], 2)
         self.assertEqual(tiho(["nachat", str(self.papka / "v.tsv"), "--vhod", "v"])[0], 0)   # переезд
 
+    def test_mozhno_nazvat_papku_kliniki(self):
+        baza = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, baza, True)
+        kod, vyvod = tiho(["nachat", str(baza), "--vhod", "а", "--sayt", "Проба"] + SEGODNYA)
+        self.assertEqual(kod, 0, vyvod)
+        self.assertTrue((baza / "seo" / "put.tsv").is_file())
+        otvety = {tiho(["gde", str(x)] + SEGODNYA) for x in (baza, baza / "seo", baza / "seo" / "put.tsv")}
+        self.assertEqual(len(otvety), 1)
+        self.assertIn("Проба", tiho(["svod", str(baza)] + SEGODNYA)[1])
+        pusto = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, pusto, True)
+        kod, vyvod = tiho(["gde", pusto] + SEGODNYA)
+        self.assertEqual(kod, 2)
+        self.assertIn("заведите командой nachat", vyvod)
+
     def test_otmetit_zapisyvaet_i_govorit_sleduyushchiy(self):
         self.nachat()
         kod, vyvod = self.otmetit("1.1", "--status", "готово", "--dokazatelstvo", "seo/profil.md")
