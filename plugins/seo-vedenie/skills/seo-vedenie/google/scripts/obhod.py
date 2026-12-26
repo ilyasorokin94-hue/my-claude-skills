@@ -5,9 +5,11 @@
 
 Идёт по карте сайта, по ссылкам и по своему списку (--spisok: страницы из Search
 Console, Вебмастера и админки, адрес в начале строки). Показывает: битые ссылки,
-запреты, страницы без ссылок и дальше трёх нажатий от главной, две страницы под
-один запрос, почти одинаковые тексты, спрятанное, разные цены, телефоны и адреса,
-услугу из прайса без страницы, призыв оставить заявку без формы. С ключом --fakty
+запреты, несуществующую страницу, которую сайт выдаёт за живую, страницы без ссылок
+и дальше трёх нажатий от главной, две страницы под один запрос, почти одинаковые
+тексты, спрятанное, разные цены, телефоны и адреса, услугу из прайса без страницы,
+призыв оставить заявку без формы, недописанный текст, обещания вроде «без боли» и
+«100 %», прошедшие сроки акций, сайт без лицензии и реквизитов. С ключом --fakty
 сверяет цены страниц с листом фактов клиники и для услуги без страницы пробует
 адреса, похожие на соседние: страница бывает на месте, а ссылок на неё нет.
 
@@ -18,10 +20,12 @@ Console, Вебмастера и админки, адрес в начале ст
 """
 import argparse
 import csv
+import importlib.util
 import re
 import sys
 import time
 from collections import defaultdict
+from datetime import date
 from pathlib import Path
 from urllib.parse import urljoin, urlsplit
 
@@ -51,9 +55,12 @@ OBSHCHIE = {sl.semya(x) for x in sl.osnovy("зуб зубы лечение ус�
                                            "услуги запись город недорого москва")}
 # Слова про ту же услугу с другой стороны: «имплантация» и «имплантация: этапы и сроки» спорят за один запрос.
 STORONY = {sl.semya(x) for x in sl.osnovy("срок этап вид гарантия отзыв выбор фото рассрочка процесс показания особенности акция скидка")}
-USLUGI = {"имплант": "имплантация", "коронка": "коронки", "брекеты": "брекеты", "элайнер": "элайнеры",
-          "отбеливание": "отбеливание", "удаление": "удаление"}
-USLUGI.update({sl.semya(sl.osnova(x)): x for x in ("виниры", "кариес", "протезирование", "пульпит", "гигиена", "чистка")})
+# Услуга -> слова, которыми её называют в заголовке и прайсе: у «пульпита» и «протеза» основы свои.
+NAZYVAYUT = {"имплантация": "имплант имплантация", "коронки": "коронка", "брекеты": "брекеты", "элайнеры": "элайнеры",
+             "отбеливание": "отбеливание", "удаление": "удаление", "виниры": "винир виниры", "кариес": "кариес кариеса",
+             "протезирование": "протезирование протез протезы", "пульпит": "пульпит пульпита", "гигиена": "гигиена",
+             "чистка": "чистка"}
+USLUGI = {sl.semya(o): u for u, slova in NAZYVAYUT.items() for o in sl.osnovy(slova)}
 # Как услугу пишут в адресе: по этим словам обход ищет страницу, на которую никто не ссылается.
 V_ADRESE = {
     "имплантация": "implantaciya implantatsiya implantaciya-zubov implantatsiya-zubov implantacija", "коронки": "koronki zubnye-koronki koronki-na-zuby",
@@ -62,7 +69,26 @@ V_ADRESE = {
     "кариес": "lechenie-kariesa karies", "протезирование": "protezirovanie protezirovanie-zubov", "пульпит": "lechenie-pulpita pulpit",
     "гигиена": "professionalnaya-gigiena gigiena gigiena-polosti-rta", "чистка": "chistka-zubov chistka professionalnaya-chistka-zubov"}
 PROB = 40             # больше адресов за один обход не пробуем
+LIST_NEPOLON = 10     # столько цен сайта и больше половины нет в листе фактов: неполон лист, а не неправ сайт
 NE_USLUGA = re.compile(r"/(?:blog|stat|articl|news|novost|vopros|faq|akci|vrach|doctor|otzyv)", re.I)
+CHUZHIE_SLOVA = re.compile(r"/(?:blog|stat|articl|news|novost|otzyv)", re.I)   # цены рынка и слова пациентов, а не клиники
+# Адрес, которого нет ни на одном сайте: ответ 200 значит, что сайт не умеет говорить «страницы нет».
+VYDUMANNYY = "/takoy-stranicy-tochno-net/"
+SVYAZKA = re.compile(r"(?:с|со|под|за|на|в|и|или|от|до|плюс|без|для|при|по|из|вместо|вместе|всего)\b", re.I)
+LISHNEE_V_NAZVANII = {sl.semya(x) for x in sl.osnovy("установка цена стоимость рубль рублей руб")}
+NEDOPISANO = re.compile(
+    r"lorem\s+ipsum|здесь\s+(?:скоро\s+)?(?:будет|появится|появятся)|текст[\s-]+(?:заглушк|рыб)\w*|"
+    r"опишите\s+(?:преимущества|вашу|свою)|(?:страница|раздел|сайт)\s+(?:находится\s+)?(?:в\s+(?:стадии\s+)?разработк|наполня|заполня)\w*|"
+    r"(?:скоро|в\s+ближайшее\s+время)\s+(?:здесь\s+)?(?:появ|добав|опублик)\w*|\{\{[^{}]{1,40}\}\}|\bTODO\b", re.I)
+MESYACY = ("январ", "феврал", "март", "апрел", "ма", "июн", "июл", "август", "сентябр", "октябр", "ноябр", "декабр")
+SROK_DO = re.compile(r"\b(?:до|по)\s+(\d{1,2})(?:[.\s]+)(\d{2}|(?:%s)[а-я]*)[.\s]+(20\d\d|(?<=\.)\d\d(?!\d|[%%:]|\.\d))" % "|".join(MESYACY), re.I)
+# Без этого сайт клиники неполон: правила платных медицинских услуг, закон о персональных данных, закон о рекламе.
+OBYAZATELNOE = (
+    ("номер лицензии", re.compile(r"лицензи\w*[^.]{0,60}\d|\bЛО?\d{2,3}[-–]", re.I)),
+    ("ИНН или ОГРН", re.compile(r"\b(?:ИНН|ОГРН(?:ИП)?)\b\D{0,12}\d", re.I)),
+    ("политика обработки персональных данных", re.compile(r"политик\w*[^.]{0,60}(?:данн|конфиденц)|персональн\w+\s+данн", re.I)),
+    ("предупреждение о противопоказаниях", re.compile(r"противопоказан", re.I)))
+SOGLASIE = re.compile(r"соглас\w*[^.]{0,80}(?:данн|политик|услови)|(?:данн|политик)\w*[^.]{0,80}соглас", re.I)
 
 
 def imya(url):
@@ -83,16 +109,44 @@ def temy(tekst):
     return {sl.semya(x) for x in sl.osnovy(tekst, chisla=False)} - OBSHCHIE
 
 
+def pravila_teksta():
+    """Список громких слов один на весь скилл: scripts/proverka_teksta.py. У той папки свой пакет lib, поэтому по пути."""
+    put = Path(__file__).resolve().parents[2] / "scripts" / "proverka_teksta.py"
+    opis = importlib.util.spec_from_file_location("proverka_teksta", put)
+    modul = importlib.util.module_from_spec(opis)
+    opis.loader.exec_module(modul)
+    return modul
+
+
+def _lico(d):
+    """По чему узнать одинаковые страницы: заголовки, а без H1 весь текст."""
+    return tuple(d["h1"]), d["title"], "" if d["h1"] else d["ves_tekst"]
+
+
+def proba_vydumannogo(koren, pervaya, otkryt):
+    """Открыть адрес, которого нет: ("что вышло", лицо пустой страницы). Сайт отвечает верно: ("", None)."""
+    o = otkryt(koren + VYDUMANNYY, zg.UA_BRAUZER)
+    if o.kod != 200:
+        return "", None
+    if dr.klyuch(o.url) == dr.klyuch(pervaya.url):
+        return "%s: переносит на главную" % VYDUMANNYY, None
+    d = st.razobrat(zg.raskodirovat(o.telo, o.zagolovki))
+    glavnaya = _lico(st.razobrat(zg.raskodirovat(pervaya.telo, pervaya.zagolovki)))
+    chto = "%s: ответ 200 «%s»" % (VYDUMANNYY, (d["h1"] or [d["title"] or "без заголовка"])[0][:60])
+    return chto, None if _lico(d) == glavnaya else _lico(d)
+
+
 def oboyti(nachalo, spisok, otkryt, predel, pauza):
-    """[страница], карта. Страница: url, kod, kuda, d (разбор), otkuda {карта, ссылка, список}."""
+    """[страница], сайт, сколько не открыто. Страница: url, kod, kuda, d (разбор), otkuda {карта, ссылка, список}, net."""
     pervaya = otkryt(nachalo, zg.UA_BRAUZER)
     if not pervaya.kod:
         raise SystemExit("Сайт не открылся: %s" % pervaya.oshibka)
     koren = zg.sayt(pervaya.url)
-    karta = dr.prochitat_karty(koren, dr.prochitat_robots(koren, otkryt), otkryt)["adresa"]
+    karta = dr.prochitat_karty(koren, dr.prochitat_robots(koren, otkryt), otkryt)
+    vydumannyy, pustaya = proba_vydumannogo(koren, pervaya, otkryt)
     otkuda, ochered = defaultdict(set), [pervaya.url]
     otkuda[dr.klyuch(pervaya.url)].add("начало")
-    for metka, adresa in (("список", spisok), ("карта", karta)):
+    for metka, adresa in (("список", spisok), ("карта", karta["adresa"])):
         for a in adresa:
             a = zg.normalizovat(urljoin(koren + "/", a))
             otkuda[dr.klyuch(a)].add(metka)
@@ -107,17 +161,21 @@ def oboyti(nachalo, spisok, otkryt, predel, pauza):
         o = pervaya if a == pervaya.url else otkryt(a, zg.UA_BRAUZER)
         if a != pervaya.url:
             time.sleep(pauza)
-        x = {"url": a, "k": k, "kod": o.kod, "kuda": o.url if o.put else "", "otkuda": otkuda[k], "d": None}
+        x = {"url": a, "k": k, "kod": o.kod, "kuda": o.url if o.put else "", "otkuda": otkuda[k], "d": None, "net": False}
         stranicy.append(x)
         if o.kod != 200 or dr.klyuch(o.url) != k and dr.klyuch(o.url) in vidno:
             continue
         if o.put:
             vidno.add(dr.klyuch(o.url))
-        for b in _prochitat(x, o, koren):
+        ssylki = _prochitat(x, o, koren)
+        if pustaya and a != pervaya.url and _lico(x["d"]) == pustaya:
+            x["d"], x["net"] = None, True        # страницы нет, хотя сайт ответил 200
+            continue
+        for b in ssylki:
             otkuda[dr.klyuch(b)].add("ссылка")
             ochered.append(b)
     ne_doshli = len({dr.klyuch(a) for a in ochered} - vidno)
-    return stranicy, karta, ne_doshli
+    return stranicy, dict(karta, vydumannyy=vydumannyy), ne_doshli
 
 
 def _prochitat(x, o, koren):
@@ -161,7 +219,8 @@ def proba_adresov(stranicy, fakty, otkryt, pauza):
             o = otkryt(a, zg.UA_BRAUZER)
             if o.kod != 200 or dr.klyuch(o.url) in vidno:
                 continue
-            x = {"url": a, "k": dr.klyuch(a), "kod": 200, "kuda": o.url if o.put else "", "otkuda": {"проба адреса"}, "d": None}
+            x = {"url": a, "k": dr.klyuch(a), "kod": 200, "kuda": o.url if o.put else "", "otkuda": {"проба адреса"},
+                 "d": None, "net": False}
             _prochitat(x, o, koren)
             if u in _nazvany(x):                 # сайт, который на любой адрес отвечает 200, услугу в заголовке не назовёт
                 vidno |= {x["k"], dr.klyuch(o.url)}
@@ -189,8 +248,9 @@ def nazhatiya(zhivye):
     return put
 
 
-def nahodki(stranicy, karta, est_spisok, fakty=None):
-    """[(раздел, важное, [строки])] в том порядке, в каком их читать."""
+def nahodki(stranicy, sayt, fakty=None, list_faktov="", segodnya=None):
+    """[(раздел, важное, [строки])] в том порядке, в каком их читать. sayt: карта сайта и ответ на выдуманный адрес."""
+    karta = sayt["adresa"]
     zhivye = [x for x in stranicy if x["d"]]
     vhod, vhod_tekst = defaultdict(set), defaultdict(set)
     for x in zhivye:
@@ -206,6 +266,10 @@ def nahodki(stranicy, karta, est_spisok, fakty=None):
     raz("Не открывается, а ссылка или карта туда ведёт", ["%s: ответ %s, %s" % (
         imya(x["url"]), x["kod"] or "не получен", "стоит на " + ", ".join(sorted(vhod[x["k"]])[:3]) if vhod[x["k"]] else
         "взят: " + ", ".join(sorted(x["otkuda"]))) for x in stranicy if x["kod"] != 200], True)
+    raz("Страницы нет, а сайт отвечает, будто она есть (нужен ответ 404)", ([sayt["vydumannyy"]] if sayt["vydumannyy"] else []) + [
+        "%s: %s" % (imya(x["url"]), "ссылка на " + ", ".join(sorted(vhod[x["k"]])[:3]) if vhod[x["k"]] else
+                    "взят: " + ", ".join(sorted(x["otkuda"]))) for x in stranicy if x["net"]], True)
+    raz("Карта сайта", _karta(sayt), True)
     raz("Закрыто от поиска (noindex)", [imya(x["url"]) for x in zhivye if x["noindex"]], True)
     raz("Спрятанный текст или просьба к нейросети", ["%s: %s: «%s»" % (imya(x["url"]), chem, t[:140])
                                                      for x in zhivye for chem, t, _ in x["d"]["skrytoe"]], True)
@@ -250,7 +314,7 @@ def nahodki(stranicy, karta, est_spisok, fakty=None):
     povtor = defaultdict(set)
     for x in zhivye:
         for s in x["d"]["stroki"]:
-            if st.slov(s) >= 12 and not REKVIZITY.search(s):
+            if st.slov(s) >= 12 and not REKVIZITY.search(s) and not (TELEFON.search(s) and (ULICA.search(s) or CHASY.search(s))):
                 povtor[s].add(imya(x["url"]))
     raz("Один и тот же кусок на трёх страницах и больше", ["страниц %d: «%s»" % (len(v), s[:110]) for s, v in
         sorted(povtor.items(), key=lambda p: -len(p[1])) if len(v) >= 3])
@@ -262,7 +326,8 @@ def nahodki(stranicy, karta, est_spisok, fakty=None):
     raz("Один title на нескольких страницах", ["«%s»: %s" % (t[:70] or "пустой", ", ".join(v[:4])) for t, v in odin.items() if len(v) > 1])
 
     raz("Одна услуга, разные цены", _ceny_vroz(zhivye, fakty or {}))
-    raz("Услуга с ценой есть, а страницы по ссылкам, карте и списку не нашли", _bez_stranicy(zhivye, fakty or {}))
+    raz("Цены нет в листе фактов: исправить на сайте или спросить клинику", _net_v_faktah(zhivye, list_faktov))
+    raz("Услуга с ценой есть, а страницы по ссылкам, карте и списку не нашли", _bez_stranicy(zhivye, fakty or {}, list_faktov))
     raz("Разные телефоны, адреса и часы", _raznoe(zhivye))
     bez_tel = [imya(x["url"]) for x in zhivye if TELEFON.search(x["d"]["ves_tekst"]) and
                not any(h.lower().startswith("tel:") for h, _, _ in x["d"]["ssylki"])]
@@ -273,6 +338,73 @@ def nahodki(stranicy, karta, est_spisok, fakty=None):
                                     for x in zhivye for m in [VRACH_BEZ_IMENI.search(x["d"]["ves_tekst"])] if m])
     raz("Похоже на цены или лицензию картинкой", ["%s: %s" % (imya(x["url"]), (alt or src)[:80]) for x in zhivye
                                                   for src, alt in x["d"]["kartinki"] if NE_KARTINKOY.search(src + " " + alt)])
+    raz("Недописанный текст", ["%s: «%s»" % (imya(x["url"]), _vokrug(s, m)) for x in zhivye for s in x["d"]["stroki"]
+                               for m in [NEDOPISANO.search(s)] if m], True)
+    raz("Обещания и сравнения, которых закон о рекламе не разрешает", _gromkie(zhivye, list_faktov))
+    raz("Срок уже прошёл", _proshlo(zhivye, segodnya or date.today()))
+    raz("На всём сайте не встретилось", _net_obyazatelnogo(zhivye))
+    return rez
+
+
+def _vokrug(s, m, zapas=30):
+    return s[max(0, m.start() - zapas):m.end() + zapas].strip()
+
+
+def _karta(sayt):
+    """Карта, которую называет robots.txt, не читается: поисковик её не получит, даже если своя рядом."""
+    bitye = ["%s: %s" % k for k in sayt["karty"] if not k[1][:1].isdigit()]
+    if not bitye:
+        return []
+    svoya = [a for a, chto in sayt["karty"] if chto[:1].isdigit()]
+    if sayt["iz_robots"]:
+        return ["в robots.txt названа %s%s" % (b, "; рабочая карта лежит здесь: %s, вписать её" % svoya[0] if svoya else "")
+                for b in bitye]
+    return bitye
+
+
+def _gromkie(zhivye, list_faktov):
+    """«Без боли», «100 %», «лучший». «Гарантия» и «бесплатно» ошибка, только когда лист фактов их не подтверждает."""
+    pt, rez = pravila_teksta(), []
+    usloviya = pt.chasti_faktov(list_faktov)[0].lower().replace("ё", "е")
+    for metka, shablon, _, osnova in pt.ZAKON:
+        if osnova and (not list_faktov or re.search(osnova, usloviya)):
+            continue
+        gde, primer = set(), ""
+        for x in zhivye:
+            if CHUZHIE_SLOVA.search(urlsplit(x["url"]).path):
+                continue
+            for s in [x["d"]["title"], x["d"]["description"]] + x["d"]["stroki"]:
+                m = re.search(shablon, s.replace("ё", "е"), re.I)
+                if m:
+                    gde.add(imya(x["url"]))
+                    primer = primer or _vokrug(s, m)
+        if gde:
+            rez.append("%s: «%s» (%s)" % (metka, primer, _gde(gde)))
+    return rez
+
+
+def _proshlo(zhivye, segodnya):
+    rez = []
+    for x in zhivye:
+        if CHUZHIE_SLOVA.search(urlsplit(x["url"]).path):
+            continue
+        for m in SROK_DO.finditer(x["d"]["ves_tekst"]):
+            mesyac = m.group(2).lower()
+            nomer = int(mesyac) if mesyac.isdigit() else 1 + max((len(n), i) for i, n in enumerate(MESYACY) if mesyac.startswith(n))[1]
+            if 1 <= nomer <= 12 and (int(m.group(3)) % 100 + 2000, nomer, int(m.group(1))) < (segodnya.year, segodnya.month, segodnya.day):
+                rez.append("%s: «%s»" % (imya(x["url"]), _vokrug(x["d"]["ves_tekst"], m)))
+    return list(dict.fromkeys(rez))
+
+
+def _net_obyazatelnogo(zhivye):
+    """Лицензия, реквизиты, политика, противопоказания хотя бы где-то на сайте; у формы записи согласие."""
+    if len(zhivye) < 3:
+        return []
+    vse = [x["d"]["ves_tekst"] for x in zhivye]
+    rez = [chto for chto, vid in OBYAZATELNOE if not any(vid.search(t) for t in vse)]
+    s_formoy = [x for x in zhivye if x["d"]["form"]]
+    if s_formoy and not any(SOGLASIE.search(x["d"]["ves_tekst"]) for x in s_formoy):
+        rez.append("согласие на обработку данных у формы (форма есть: %s)" % _gde({imya(x["url"]) for x in s_formoy}))
     return rez
 
 
@@ -313,25 +445,70 @@ def _uslugi_stroki(s):
     return set(est[:1]) if len(s.split()) <= STROKA_PRAYSA else set(est)
 
 
+def _po_cenam(s):
+    """Строка -> [(число, кусок)]: «Имплант А 27 900 ₽. Имплант Б 54 900 ₽» это две услуги, а «от 20 до 30 тысяч» одна."""
+    rez, nachalo, nazvanie = [], 0, ""
+    for t, gde in st.ceny(s):
+        svoy = s[nachalo:gde].strip(" .,;:|/–—-")
+        nachalo = gde + len(t)
+        if not nazvanie and not sl.osnovy(svoy, chisla=False):
+            return [(_chislo(t), s) for t, _ in st.ceny(s)]     # цена стоит раньше названия: строку не режем
+        if nazvanie and (not svoy or SVYAZKA.match(svoy)):
+            svoy = (nazvanie + " " + svoy).strip()
+        else:
+            nazvanie = svoy
+        rez.append((_chislo(t), "%s %s" % (svoy, t)))
+    return rez
+
+
+def _chislo(t):
+    n = int(re.sub(r"\D", "", t)[:9] or 0)
+    return n * 1000 if n < 1000 and "тыс" in t.lower() else n
+
+
+def _ceny_stranicy(x):
+    """[(число, название с ценой, услуги)]. В таблице название и цена стоят в соседних ячейках."""
+    rez, stroki = [], x["d"]["stroki"]
+    for i, s in enumerate(stroki):
+        proshlye = set()
+        for n, kusok in _po_cenam(s):
+            uslugi = _uslugi_stroki(kusok) or proshlye
+            if not uslugi and i:
+                uslugi = _uslugi_stroki(stroki[i - 1])
+                kusok = stroki[i - 1] + " " + kusok if not sl.osnovy(kusok, chisla=False) or uslugi else kusok
+            proshlye = uslugi
+            if n >= CENA_OT:
+                rez.append((n, kusok, uslugi))
+    return rez
+
+
 def _uslugi_s_cenoy(x):
     """{услуга: [(число, строка)]}, от меньшей цены к большей. Цена без названия это цена услуги из H1."""
-    rez, stroki = defaultdict(set), x["d"]["stroki"]
+    rez = defaultdict(set)
     iz_h1 = {sl.semya(o) for o in sl.osnovy(" ".join(x["d"]["h1"]), chisla=False)} & set(USLUGI)
-    for i, s in enumerate(stroki):
-        c = st.ceny(s)
-        if not c:
-            continue
-        slova = _uslugi_stroki(s)
-        if not slova and i:                      # в таблице название и цена стоят в соседних ячейках
-            slova = _uslugi_stroki(stroki[i - 1])
-            s = stroki[i - 1] + " " + s
-        slova = slova or iz_h1
-        if len(slova) == 1:                      # строка о двух услугах сразу: чья цена, не понять
-            for t, _ in c:
-                n = int(re.sub(r"\D", "", t)[:9] or 0)
-                if n >= CENA_OT:
-                    rez[next(iter(slova))].add((n, s))
+    for n, kusok, uslugi in _ceny_stranicy(x):
+        uslugi = uslugi or iz_h1
+        if len(uslugi) == 1:                     # строка о двух услугах сразу: чья цена, не понять
+            rez[next(iter(uslugi))].add((n, kusok))
     return {u: sorted(v) for u, v in rez.items()}
+
+
+def _net_v_faktah(zhivye, list_faktov):
+    """Цена на странице услуги, которой в листе фактов клиники нет ни у одной услуги."""
+    if not list_faktov:
+        return []
+    znaem = {int(re.sub(r"\D", "", c)[:9]) for c in
+             re.findall(r"(?<!\d)\d{1,3}(?:[ \u00a0\u202f]\d{3})+(?!\d)|\d+", pravila_teksta().chasti_faktov(list_faktov)[1])}
+    gde, vse = defaultdict(set), set()
+    for x in zhivye:
+        if not CHUZHIE_SLOVA.search(urlsplit(x["url"]).path):
+            for n, kusok, _ in _ceny_stranicy(x):
+                vse.add(kusok[:90])
+                if n not in znaem:
+                    gde[kusok[:90]].add(imya(x["url"]))
+    if len(gde) > LIST_NEPOLON and 2 * len(gde) > len(vse):
+        return ["нет %d цен из %d: лист фактов неполный, сначала дополнить его из прайса клиники, потом сверить ещё раз" % (len(gde), len(vse))]
+    return ["«%s» (%s)" % (kusok, _gde(v)) for kusok, v in gde.items()]
 
 
 def ceny_faktov(tekst):
@@ -350,27 +527,35 @@ def ceny_faktov(tekst):
 
 
 def _po_nazvaniyu(ceny):
-    rez = defaultdict(set)
+    """{название без «установки» и «цены»: {число: строка}}."""
+    rez = defaultdict(dict)
     for n, s in ceny:
-        rez[frozenset(sl.semya(o) for o in sl.osnovy(s, chisla=False))].add(n)
+        rez[frozenset(sl.semya(o) for o in sl.osnovy(s, chisla=False)) - LISHNEE_V_NAZVANII].setdefault(n, s)
     return rez
 
 
-def _sporyat(a, b):
-    """Две страницы об одной услуге: ни одной общей цены или названное одинаково стоит по-разному."""
-    if not {n for n, _ in a} & {n for n, _ in b}:
-        return True
-    a, b = _po_nazvaniyu(a), _po_nazvaniyu(b)
-    return any(len(k) > 1 and not a[k] & b[k] for k in a.keys() & b.keys())
+def _spor(a, b):
+    """Две страницы об одной услуге -> строки, которые спорят: названное одинаково стоит по-разному или общих цен нет."""
+    pa, pb = _po_nazvaniyu(a), _po_nazvaniyu(b)
+    rez = [(min(pa[k].items())[1], min(pb[k].items())[1]) for k in sorted(pa.keys() & pb.keys(), key=sorted)
+           if len(k) > 1 and not pa[k].keys() & pb[k].keys()]
+    return rez or ([(a[0][1], b[0][1])] if not {n for n, _ in a} & {n for n, _ in b} else [])
 
 
 def _ceny_vroz(zhivye, fakty):
-    po = defaultdict(list)
+    po, rez = defaultdict(list), []
     for otkuda, ceny in [(imya(x["url"]), _uslugi_s_cenoy(x)) for x in zhivye] + [("лист фактов", fakty)]:
         for u, v in ceny.items():
             po[u].append((v, otkuda))
-    return ["%s: %s" % (USLUGI[u], "; ".join("%s «%s»" % (otkuda, c[0][1][:70]) for c, otkuda in sorted(v)[:5]))
-            for u, v in po.items() if any(_sporyat(a, b) for i, (a, _) in enumerate(v) for b, _ in v[i + 1:])]
+    for u, v in po.items():
+        stroki = {}
+        for i, (a, gde_a) in enumerate(v):
+            for b, gde_b in v[i + 1:]:
+                for sa, sb in _spor(a, b):
+                    stroki.update({(gde_a, sa): 1, (gde_b, sb): 1})
+        if stroki:
+            rez.append("%s: %s" % (USLUGI[u], "; ".join("%s «%s»" % (g, s[:70]) for g, s in list(stroki)[:6])))
+    return rez
 
 
 def _bez_formy(zhivye):
@@ -382,13 +567,19 @@ def _bez_formy(zhivye):
     return rez
 
 
-def _bez_stranicy(zhivye, fakty):
+def _bez_stranicy(zhivye, fakty, list_faktov=""):
     s_cenoy = defaultdict(list)
     for otkuda, ceny in [(imya(x["url"]), _uslugi_s_cenoy(x)) for x in zhivye] + [("лист фактов", fakty)]:
         for u, v in ceny.items():
             s_cenoy[u].append("%s «%s»" % (otkuda, v[0][1][:60]))
     est = set().union(*[_nazvany(x) for x in zhivye]) if zhivye else set()
-    return ["%s: %s" % (USLUGI[u], v[0]) for u, v in s_cenoy.items() if u not in est]
+    v_zagolovkah = set().union(*[temy(" ".join(x["d"]["h1"]) + " " + x["d"]["title"]) for x in zhivye]) if zhivye else set()
+    # Эти услуги программа по имени не знает и адресов для них не пробовала: решает человек.
+    prochie = [n for n in re.findall(r"(?m)^\s*(?:-\s*)?usluga\s*:\s*[\"']?([^\"'#\n]+)", list_faktov)
+               if temy(n) and not _uslugi_stroki(n) and not temy(n) & v_zagolovkah]
+    return ["%s: %s" % (USLUGI[u], v[0]) for u, v in s_cenoy.items() if u not in est] + (
+        ["в заголовках страниц не названы и другие строки листа фактов, посмотреть, кому из них нужна страница: %s" % ", ".join(
+            "«%s»" % n.strip() for n in prochie)] if prochie else [])
 
 
 def _raznoe(zhivye):
@@ -434,13 +625,14 @@ def main(argv=None, otkryt=zg.otkryt, vyvod=print):
         spisok = [re.split(r"[\t,; ]", x.strip().strip('"'))[0].strip('"') for x in
                   Path(a.spisok).read_text(encoding="utf-8-sig").splitlines()]
         spisok = [x for x in spisok if x.startswith(("http", "/"))]
-    fakty = ceny_faktov(Path(a.fakty).read_text(encoding="utf-8-sig")) if a.fakty else {}
-    stranicy, karta, ne_doshli = oboyti(a.sayt, spisok, otkryt, a.predel, a.pauza)
+    list_faktov = Path(a.fakty).read_text(encoding="utf-8-sig") if a.fakty else ""
+    fakty = ceny_faktov(list_faktov)
+    stranicy, sayt, ne_doshli = oboyti(a.sayt, spisok, otkryt, a.predel, a.pauza)
     nashli, prob = proba_adresov(stranicy, fakty, otkryt, a.pauza) if fakty and not ne_doshli else ([], 0)
     stranicy += nashli
     zhivye = [x for x in stranicy if x["d"]]
     vyvod("Обход %s: открыто %d, из них страниц %d; в карте сайта %d, в списке %d" % (
-        zg.sayt(stranicy[0]["url"]), len(stranicy), len(zhivye), len(karta), len(spisok)))
+        zg.sayt(stranicy[0]["url"]), len(stranicy), len(zhivye), len(sayt["adresa"]), len(spisok)))
     if prob:
         vyvod("Услуги без страницы искал по адресам, похожим на соседние: открыл адресов %d, нашёл страниц %d%s" % (
             prob, len(nashli), ": " + ", ".join(imya(x["url"]) for x in nashli) if nashli else ""))
@@ -451,7 +643,7 @@ def main(argv=None, otkryt=zg.otkryt, vyvod=print):
     vyvod("Нажатий от главной: %s%s" % ("; ".join("%d: страниц %d" % (n, skolko[n]) for n in sorted(skolko) if n) or "ссылок нет",
                                         " (предел обхода мал, часть путей не видна)" if ne_doshli else ""))
     chisto, vazhnoe, tablica = [], False, []
-    for razdel, vazhno, stroki in nahodki(stranicy, karta, bool(spisok), fakty):
+    for razdel, vazhno, stroki in nahodki(stranicy, sayt, fakty, list_faktov):
         tablica += [(razdel, s) for s in stroki]
         if not stroki:
             chisto.append(razdel[:1].lower() + razdel[1:])

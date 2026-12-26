@@ -140,6 +140,10 @@ class OknaISroki(unittest.TestCase):
         self.assertEqual(zamer.sroki_po_tipu("")[0], (14, 28, 56))
         self.assertEqual(zamer.sroki_po_tipu("контент, D+28 и D+56")[0], (14, 28, 56))
         self.assertEqual(zamer.sroki_po_tipu("контент и ссылки")[0], (14, 28, 56, 90))
+        self.assertEqual(zamer.sroki_po_tipu("статья"), ((28, 90, 180), "статья"))
+        self.assertEqual(zamer.sroki_po_tipu("Статья (D+28, D+90)")[0], (28, 90))
+        self.assertEqual(zamer.sroki_po_tipu("ссылки из статьи")[0], (14, 28, 56, 90))
+        self.assertEqual(sorted(zamer.sroki(date(2026, 1, 1), "статья").values())[-1], date(2026, 6, 30))
 
     def test_sroki_ot_robota(self):
         r = date(2026, 12, 5)

@@ -67,7 +67,10 @@ SNIMOK = re.compile(r"^(\d{4}-\d{2}-\d{2})\.tsv$")
 DATA_OTMETKI = re.compile(r"выложено\s+(\d{4}-\d{2}-\d{2})", re.I)
 SAYT_MOLCHIT = 0.9  # такая доля страниц без ответа: сайт отсюда не открывается, снимка нет
 NE_POKAZYVAYUT = ("kod", "pokaz", "ssylka", "telefon")  # чаще верны и до правки: по ним не видно, что её начали
-ZAKRYTO = ("запрет индексации", "robots.txt закрывает", "ответ ", "не открылась")  # замечания: в поиске страницы нет
+ZAKRYTO = ("запрет индексации", "robots.txt закрывает", "canonical на другой адрес", "ответ ", "не открылась",
+           "страницы нет")  # замечания: в поиске страницы нет
+IMYA_NE_KUPLENO = re.compile(r"\bне\s+(?:куплен|выбран|оформлен|зарегистрирован)|\bещ[её]\s+нет\b", re.I)
+IMYA_SOVET = re.compile(r"\bнет\b|\bсовет|\bвариант|\bпредлага|\bдумаем|\bхотим", re.I)  # слова до имени
 BEZ_ADRESA = "в заголовке правки нет одного адреса страницы: допиши карточку (модуль 03, «Карточки старого образца»)"
 
 
@@ -78,13 +81,15 @@ def _soderzhanie(pole):
 
 
 def sayt_iz_profilya(seo):
+    """Адрес сайта из профиля. Имя ещё не купили («нет, совет: …») -> "": такое имя может быть чужим сайтом."""
     put = Path(seo) / "profil.md"
     if not put.exists():
         return ""
     for s in put.read_text(encoding="utf-8").splitlines():
         if "Домен и главное зеркало" in s:
-            m = re.search(r"https?://[^\s,;]+|\b[\w.-]+\.[a-zа-я]{2,}\b", s.split(":", 1)[-1], re.I)
-            if m:
+            skazano = s.split(":", 1)[-1]
+            m = re.search(r"https?://[^\s,;]+|\b[\w.-]+\.[a-zа-я]{2,}\b", skazano, re.I)
+            if m and not IMYA_NE_KUPLENO.search(skazano) and not IMYA_SOVET.search(skazano[:m.start()]):
                 return m.group(0)
     return ""
 
@@ -209,9 +214,9 @@ def zakrytye(stroki, v_tz_po_klyuchu):
     return rez
 
 
-def zapusk(a, proverit=sverka_stranic.proverit, srok=None):
-    if srok is None and proverit is sverka_stranic.proverit:  # со своей проверкой страниц (тесты) в сеть не ходим
-        srok = sertifikat.srok
+def zapusk(a, proverit=sverka_stranic.proverit, srok=None, podlozhnye=None):
+    if proverit is sverka_stranic.proverit:  # со своей проверкой страниц (тесты) в сеть не ходим
+        srok, podlozhnye = srok or sertifikat.srok, podlozhnye or sverka_stranic.otmetit_podlozhnye
     segodnya = tablicy.data_iz(a.segodnya) if a.segodnya else date.today()
     baza = Path(a.baza) if a.baza else None
     seo = baza / "seo" if baza else (Path(a.zhurnal).resolve().parent if a.zhurnal else Path("."))
@@ -296,6 +301,7 @@ def zapusk(a, proverit=sverka_stranic.proverit, srok=None):
               "Не открывается нигде: это красное, руководителю сразу.")
         return 3
 
+    na_vydumannyy = podlozhnye(stroki, a.timeout) if podlozhnye else {}
     papka.mkdir(parents=True, exist_ok=True)
     put_snimka = papka / ("%s.tsv" % segodnya.isoformat())
     prev = proshlyy_snimok(papka, segodnya)
@@ -384,7 +390,7 @@ def zapusk(a, proverit=sverka_stranic.proverit, srok=None):
         "dolya_bez_otveta": round(dolya, 3), "drejf": schet,
         "vylozheno": vylozheny, "inache": inache, "zhdut": zhdut,
         "bez_priznakov": bez_priznakov, "ne_otkrylis": ne_otkrylis,
-        "zakryto": zakryto,
+        "zakryto": zakryto, "na_vydumannyy_adres": na_vydumannyy,
         "do_pravki": {s["nomer"]: do_pravki[s["nomer"]] for _, s in v_tz if s["nomer"] in do_pravki},
         "zapisano_v_zhurnal": zapisano, "robots_izmenilsya": sorted(izm_robots), "sertifikat": sert,
         # Уже закрытая страница: тревога один раз, при первом знакомстве. Дальше её напоминает строка «Закрыто».
@@ -398,7 +404,12 @@ def zapusk(a, proverit=sverka_stranic.proverit, srok=None):
         "" if prev else "; прошлого снимка нет, сравнивать начнём со следующего запроса"))
     if nepolnyy:
         print("Обход неполный: %.0f%% страниц без ответа. Дрейф по кодам может быть сбоем сети, повторить." % (100 * dolya))
-    print("Красное %d | инциденты %d | жёлтое %d | выложено сейчас %d | внесено иначе %d | ждут выкладки %d | без признаков %d" % (
+    if zakryto:
+        print("Сейчас закрыто от поиска или не открывается: %d из %d страниц" % (len(zakryto), len(stroki)))
+    for s in sverka_stranic.tekst_podlozhnyh(na_vydumannyy):
+        print(s)
+    print("%s: красное %d | инциденты %d | жёлтое %d | выложено сейчас %d | внесено иначе %d | ждут выкладки %d | без признаков %d" % (
+        "Изменилось с прошлого раза" if prev else "Сравнивать пока не с чем",
         schet[KRASNOE], schet[INCIDENT], schet[ZHELTOE], len(vylozheny), len(inache), len(zhdut), len(bez_priznakov)))
     for x in [d for d in drejf if d["uroven"] in (KRASNOE, INCIDENT, ZHELTOE)][:25]:
         print("  [%s] %s | %s: «%s» -> «%s»%s" % (x["uroven"], x["url"], x["pole"], x["bylo"][:70], x["stalo"][:70],
@@ -406,6 +417,8 @@ def zapusk(a, proverit=sverka_stranic.proverit, srok=None):
     for z in zakryto[:15]:
         print("  Закрыто от поиска или не открывается: %s | %s%s" % (
             z["url"], z["prichina"], " | в ТЗ " + ", ".join(z["v_tz"]) if z["v_tz"] else ""))
+    if len(zakryto) > 15:
+        print("  … ещё %d, все в %s" % (len(zakryto) - 15, put_snimka.with_suffix(".json").name))
     for sayt_, (dob, ubr) in izm_robots.items():
         print("  [жёлтое] robots.txt %s изменился: %s" % (sayt_, "; ".join(["+ " + s for s in dob] + ["- " + s for s in ubr])[:200]))
     if sert:

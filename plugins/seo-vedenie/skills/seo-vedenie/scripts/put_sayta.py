@@ -533,6 +533,15 @@ def sostoyanie(d, shapka, ryady, segodnya):
     sleduyushchiy = (u_vorot + gotovy + pora)[0] if gotovy or pora else None
     if not derzhit_kod and sleduyushchiy:  # ворота позади, а работа ещё есть: показываем её этап, а не последний
         etap = etapy[shagi(d)[sleduyushchiy["shag"]]["etap"]]
+    # Раньше него по порядку стоит шаг, который ждёт чужого ответа: называем, иначе кажется, что ведём не туда.
+    ranshe_stoit = None
+    if sleduyushchiy and sleduyushchiy["status"] == NE_NACHATO:
+        for r in po_por[:po_por.index(sleduyushchiy)]:
+            zhdyot = [z for z in mozhno(d, vhod, ryady, r) if any(x["shag"] == z and x["status"] in ZHDYOM for x in ryady)]
+            if r["status"] == NE_NACHATO and zhdyot:
+                ranshe_stoit = {"shag": r["shag"], "imya": shagi(d)[r["shag"]]["imya"],
+                                "zhdyot": [{"shag": z, "imya": shagi(d)[z]["imya"]} for z in zhdyot]}
+                break
     # Рядом: по одному шагу на каждого другого исполнителя, и отдельно по этапам, которые идут рядом.
     def polosa(r):
         return bool(etapy[shagi(d)[r["shag"]]["etap"]].get("ryadom")), derzhit(d, r)
@@ -565,6 +574,7 @@ def sostoyanie(d, shapka, ryady, segodnya):
         "derzhit_vorota": next((_kratko(d, r, segodnya) for r in po_por
                                 if r["shag"] == derzhit_kod and r["status"] not in ZAKRYT), None),
         "sleduyushchiy": _kratko(d, sleduyushchiy, segodnya) if sleduyushchiy else None,
+        "ranshe_stoit": ranshe_stoit,
         "ryadom": ryadom,
         "zhdyom": [k for k in kratko if k["status"] in ZHDYOM],
         "prosrocheno": [k for k in kratko if k["prosrochen_dney"] > 0],
@@ -587,7 +597,8 @@ def strokoy(k):
     return "; ".join(chasti)
 
 
-def tekst_gde(s):
+def tekst_gde(s, posle_otmetki=False):
+    """Где сайт и что дальше. После отметки шага коротко: этап, решение, срок, следующий шаг; списки по команде gde."""
     rez = ["%s, вход «%s», на пути с %s" % (s["sayt"] or "Сайт", s["vhod"], s["nachat"] or "?"),
            "Этап %s из %d «%s»%s. %s" % (s["etap"]["kod"], s["etap"]["iz"], s["etap"]["imya"],
                                        ", " + s["etap"]["chast"] if s["etap"]["chast"] else "", s["etap"]["vopros"]),
@@ -606,10 +617,17 @@ def tekst_gde(s):
     if s["sleduyushchiy"]:
         rez.append("Следующий шаг: %s." % strokoy(s["sleduyushchiy"]))
         rez.append("Зачем он: %s" % s["sleduyushchiy"]["prosto"])
+        if s["ranshe_stoit"]:
+            rez.append("По порядку раньше стоит %s %s, но он ждёт: %s. Ответят, возвращаемся к нему." % (
+                s["ranshe_stoit"]["shag"], s["ranshe_stoit"]["imya"],
+                ", ".join("%s %s" % (z["shag"], z["imya"]) for z in s["ranshe_stoit"]["zhdyot"])))
     else:
         rez.append("Следующего шага нет: всё открытое ждёт ответа." if s["zhdyom"] else "Открытых шагов нет.")
     if s["pora"]:
         rez.append("Пора повторить: " + "; ".join("%s %s (прошло %d дн.)" % (k["shag"], k["imya"], k["dney"]) for k in s["pora"]) + ".")
+    if posle_otmetki:
+        rez.append("Рядом можно вести: %d, ждём ответа: %d. Списком покажет команда gde." % (len(s["ryadom"]), len(s["zhdyom"])))
+        return "\n".join(rez)
     if s["otmetka"]:
         rez.append("Последняя отметка %s, %d дн. назад." % (s["otmetka"], s["otmetka_dney"]))
     for zag, spisok in (("Рядом, не дожидаясь", s["ryadom"]), ("Ждём", [k for k in s["zhdyom"] if k["status"] != ZHDYOM_RUK and not k["prosrochen_dney"]])):
@@ -715,7 +733,12 @@ def k_otmetit(d, a):
         raise OshibkaPuti("не записано:\n%s" % "\n".join("  - " + o for o in osh))
     zapisat(a.put, shapka, ryady)
     print("Записано: %s, «%s»." % (imya_ryada(d, r), a.status))
-    print(tekst_gde(sostoyanie(d, shapka, ryady, a.segodnya)))
+    zhdyot = mozhno(d, shapka["вход"], ryady, r) if a.status == GOTOVO else []
+    if zhdyot:
+        print("Проверьте: раньше по порядку стоят шаги, которые ещё не закрыты: %s. Если готовое на них "
+              "опирается, верните шаг «в работе»; если они сделаны, отметьте и их." % ", ".join(
+                  "%s %s" % (k, shagi(d)[k]["imya"]) for k in zhdyot))
+    print(tekst_gde(sostoyanie(d, shapka, ryady, a.segodnya), posle_otmetki=True))
     return 0
 
 
@@ -763,6 +786,11 @@ def k_shag(d, a):
     etap = next(e for e in d["etapy"] if e["kod"] == s["etap"])
     print("%s %s · этап %s «%s»" % (s["kod"], s["imya"], etap["kod"], etap["imya"]))
     print("\n".join(x.replace("**", "") for x in ves_shag(d, s, ssylki=False) if x))
+    for vhod, opis in d["vhody"].items():
+        if s["kod"] in dostupnye(d, vhod):
+            svoi = ranshe(d, vhod, s["kod"])
+            if set(svoi) != set(s.get("posle", [])):   # общее «После» верно не для всех входов
+                print("- Вход «%s», %s. После: %s." % (vhod, opis["imya"].lower(), ", ".join(svoi) or "сразу"))
     return 0
 
 

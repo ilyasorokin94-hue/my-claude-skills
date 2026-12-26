@@ -259,6 +259,59 @@ class Drejf(unittest.TestCase):
         self.assertEqual(pole("Другое", {k: v for k, v in bylo.items() if k != "podzagolovki"}), [])
 
 
+def otvechaet(sayt):
+    """Вымышленный сервер: {путь: (код, заголовок)} -> замена zaprosit. Чего нет в словаре, то отвечает как "*"."""
+    def zaprosit(url, timeout):
+        kod, chto = sayt.get("/" + url.split("/", 3)[-1], sayt["*"])
+        if kod == 301:
+            return kod, {"Location": chto}, b""
+        telo = "<html><head><title>%s</title></head><body><h1>%s</h1><p>Приём 1 500 ₽</p></body></html>" % (chto, chto)
+        return kod, {"Content-Type": "text/html; charset=utf-8"}, telo.encode("utf-8")
+    return mock.patch.object(sverka_stranic, "zaprosit", zaprosit)
+
+
+class Podlozhnye(unittest.TestCase):
+    """Сервер отвечает 200 на любой адрес: страницы нет, а код хороший."""
+
+    def pusk(self, sayt, puti):
+        with otvechaet(sayt):
+            stroki = [sverka_stranic.proverit(SAYT + x) for x in puti]
+            return stroki, sverka_stranic.otmetit_podlozhnye(stroki)
+
+    def test_pustyshka_pomechena_a_zhivaya_net(self):
+        stroki, otvety = self.pusk({"/": (200, "Клиника"), "/a/": (200, "Имплантация"), "*": (200, "Страница не найдена")},
+                                   ["/", "/a/", "/b/"])
+        self.assertEqual([s["itog_kod"] for s in stroki], [200, 200, sverka_stranic.NET_STRANICY])
+        self.assertEqual(stroki[2]["zamechaniya"], "страницы нет, а сервер ответил 200")
+        self.assertEqual(otvety, {SAYT: "отвечает 200 «Страница не найдена»"})
+        spisok, _ = pr.razobrat("код 200; title «Страница не найдена»")
+        self.assertEqual([x["ok"] for x in pr.proverit(spisok, stroki[2])], [False, None])
+
+    def test_vernyy_404(self):
+        stroki, otvety = self.pusk({"/a/": (200, "Имплантация"), "*": (404, "Страница не найдена")}, ["/a/", "/b/"])
+        self.assertEqual(([s["itog_kod"] for s in stroki], otvety), ([200, 404], {}))
+
+    def test_obolochka_stranic_ne_teryaet(self):
+        """Без скриптов все страницы на одно лицо, и главная тоже: говорим про 404, страницы не трогаем."""
+        stroki, otvety = self.pusk({"*": (200, "Клиника")}, ["/a/", "/b/"])
+        self.assertEqual(([s["itog_kod"] for s in stroki], list(otvety)), ([200, 200], [SAYT]))
+
+    def test_perenos_na_glavnuyu(self):
+        stroki, otvety = self.pusk({"/": (200, "Клиника"), "/a/": (200, "Имплантация"), "*": (301, SAYT + "/")}, ["/", "/a/"])
+        self.assertEqual(([s["itog_kod"] for s in stroki], otvety), ([200, 200], {SAYT: "переносит на %s/" % SAYT}))
+
+    def test_v_sverke(self):
+        papka = Path(tempfile.mkdtemp())
+        try:
+            with otvechaet({"/": (200, "Клиника"), "/robots.txt": (404, ""), "/a/": (200, "Имплантация"), "*": (200, "Нет её")}):
+                _, vyvod = tiho(sverka_stranic.main, [SAYT + "/a/", SAYT + "/b/", "--delay", "0", "--out", str(papka / "s.tsv")])
+            self.assertIn("Страниц: 2. С ответом 200: 1.", vyvod)
+            self.assertIn("Адрес, которого нет: %s отвечает 200 «Нет её». Верный ответ 404" % SAYT, vyvod)
+            self.assertIn(sverka_stranic.NET_STRANICY, (papka / "s.tsv").read_text(encoding="utf-8"))
+        finally:
+            shutil.rmtree(papka)
+
+
 ZHURNAL_MONITORA = """# Журнал
 
 ### ПК-1 · группа «услуга» · цены
@@ -378,6 +431,43 @@ class Monitor(Baza):
             self.assertEqual(kod, zhdem, vyvod)
             self.assertIn("Закрыто от поиска или не открывается: %s/a/ | запрет индексации | в ТЗ П-1" % SAYT, vyvod)
             self.assertIn("Ждёт выкладки: П-1", vyvod)
+
+    def test_chuzhoy_canonical_v_pervom_snimke(self):
+        """Страница отдаёт себя за другую: в поиске её нет, хотя открывается. Своя, со слэшем или без, молчит."""
+        self.zhurnal("### П-1 · /a/ · правка\nСтатус: в ТЗ с 2026-12-13\nПризнаки: текст «Новое»\nВыложено:\n")
+        for svoy, zhdem in (("https://chuzhoy.example/a/", 3), (SAYT + "/a", 0)):
+            shutil.rmtree(self.seo / "dannye", ignore_errors=True)
+            telo = ("<html><head><title>Т</title><link rel='canonical' href='%s'></head><body><h1>Х</h1>%s</body></html>"
+                    % (svoy, "слово " * 80)).encode("utf-8")
+            with mock.patch.object(sverka_stranic, "zaprosit",
+                                   return_value=(200, {"Content-Type": "text/html; charset=utf-8"}, telo)):
+                kod, vyvod = tiho(monitor_vnedreniya.main, ["--baza", str(self.koren), "--bez-robots", "--delay", "0",
+                                                            "--segodnya", "2026-12-13"],
+                                  proverit=lambda url, *_, **__: sverka_stranic.proverit(url))
+            self.assertEqual(kod, zhdem, vyvod)
+            self.assertEqual("canonical на другой адрес" in vyvod, zhdem == 3, vyvod)
+
+    def test_stranica_stala_pustyshkoy(self):
+        """Страница пропала, а сервер отвечает 200: красное, как при коде 404. Закрытых больше 15: сказано, сколько ещё."""
+        (self.seo / "etalon-url.tsv").write_text("url\n/a/\n" + "".join("/n%d/\n" % i for i in range(17)), encoding="utf-8")
+        a = mock.Mock(baza=str(self.koren), zhurnal=None, papka=None, etalon=None, sayt=SAYT, top5=None, max=150,
+                      bez_robots=True, delay=0, timeout=5, zapisat=False)
+        sayt = {"/": (200, "Клиника"), "/a/": (200, "Имплантация"), "*": (404, "Нет её")}
+        sayt.update({"/n%d/" % i: (200, "Услуга %d" % i) for i in range(17)})
+        vyshlo = []
+        for den in ("2026-12-13", "2026-12-14"):
+            a.segodnya = den
+            with otvechaet(sayt):
+                vyshlo.append(tiho(monitor_vnedreniya.zapusk, a, srok=lambda *x: None))
+            sayt = {"/": (200, "Клиника"), "*": (200, "Нет её")}  # назавтра страницы пропали
+        self.assertEqual(vyshlo[0][0], 0, vyshlo[0][1])
+        self.assertNotIn("закрыто от поиска", vyshlo[0][1])
+        kod, vyvod = vyshlo[1]
+        self.assertEqual(kod, 3, vyvod)
+        self.assertIn("[красное] %s/a/ | код ответа: «200» -> «200, но страницы нет»" % SAYT, vyvod)
+        self.assertIn("Сейчас закрыто от поиска или не открывается: 18 из 18 страниц", vyvod)
+        self.assertIn("… ещё 3, все в 2026-12-14.json", vyvod)
+        self.assertIn("Адрес, которого нет: %s отвечает 200 «Нет её»" % SAYT, vyvod)
 
     def test_karta_sayta_ne_stranica(self):
         """Правка карты сайта: заголовков у файла нет, текст есть, признаки по нему проверяются."""
@@ -515,6 +605,22 @@ ZHURNAL_ROBOTA = """# Журнал
 Выложено: 2026-12-02
 Робот увидел:
 """
+
+
+class ImyaSayta(Baza):
+    """Адрес сайта берём из профиля, но имя, которое только обсуждают, может быть чужим сайтом."""
+
+    def test_nekuplennoe_imya_ne_adres(self):
+        profil = self.seo / "profil.md"
+        for skazano, zhdyom in (
+                ("https://klinika.ru/", "https://klinika.ru/"),
+                ("klinika.ru, основной; старый domen.ru ведёт сюда", "klinika.ru"),
+                ("https://klinika.ru/, старого домена нет", "https://klinika.ru/"),
+                ("нет, совет: novaya.рф", ""), ("пока нет. Предлагаем novaya.ru", ""),
+                ("варианты: odin.ru, dva.ru", ""), ("novaya.ru, ещё не куплен", ""),
+                ("novaya.ru (не оформлено)", ""), ("", "")):
+            profil.write_text("## Сайт\n- Домен и главное зеркало: %s\n" % skazano, encoding="utf-8")
+            self.assertEqual(monitor_vnedreniya.sayt_iz_profilya(self.seo), zhdyom, skazano)
 
 
 class RobotUvidel(Baza):

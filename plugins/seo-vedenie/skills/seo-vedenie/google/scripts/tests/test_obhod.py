@@ -19,8 +19,12 @@ VODA = {
 }
 
 
-def stranica(title, h1, telo, golova=""):
-    return GOLOVA % (title, golova) + MENYU + "<main><h1>%s</h1>%s</main></body></html>" % (h1, telo)
+PODVAL = ("<footer>ООО «Лилия», ИНН 0000000000. Лицензия № Л041-00000-00/00000000. Политика обработки персональных данных. "
+          "Имеются противопоказания, нужна консультация специалиста.</footer>")
+
+
+def stranica(title, h1, telo, golova="", podval=PODVAL):
+    return GOLOVA % (title, golova) + MENYU + "<main><h1>%s</h1>%s</main>%s</body></html>" % (h1, telo, podval)
 
 
 def sayt(**pravki):
@@ -144,6 +148,113 @@ class Obhod(unittest.TestCase):
             self.assertIn("лист фактов «Имплант под ключ 61 000 ₽»", r[0])
             self.assertEqual([[61000], [30000]], [[n for n, _ in v] for v in o.ceny_faktov(f.read_text(encoding="utf-8")).values()])
         self.assertEqual([], razdel(pusk(sayt())[1], "Одна услуга, разные цены"))
+
+    def test_dve_ceny_v_odnoy_stroke(self):
+        telo = "<p>Имплант Альфа 27 900 ₽. Имплант Бета 54 900 ₽.</p><p>%s</p>" % VODA["implant"]
+        s = sayt(s={"/implantaciya/": stranica("Имплантация зубов в Энске", "Имплантация зубов", telo),
+                    "/ceny/": stranica("Цены", "Цены", "<p>Коронка 30 000 ₽</p>")})
+        with tempfile.TemporaryDirectory() as t:
+            f = Path(t) / "fakty-kliniki.yaml"
+            f.write_text('ceny:\n  - usluga: Установка импланта Альфа\n    cena: 29 900 рублей\n  - usluga: Имплант Бета\n    cena: 54900\n'
+                         '  - usluga: Коронка\n    cena: 30000\n', encoding="utf-8")
+            tekst = pusk(s, "--fakty", str(f))[1]
+        r = razdel(tekst, "Одна услуга, разные цены")
+        self.assertEqual(1, len(r), tekst)
+        self.assertIn("«Имплант Альфа 27 900 ₽»; лист фактов «Установка импланта Альфа 29 900 рублей»", r[0])
+        self.assertNotIn("54 900", r[0])
+        self.assertEqual(["- «Имплант Альфа 27 900 ₽» (/implantaciya/)"], razdel(tekst, "Цены нет в листе фактов"))
+
+    def test_nepolnyy_list_faktov_odnoy_strokoy(self):
+        ceny = "".join("<p>Коронка вида %s %d ₽</p>" % (b * 3, 20000 + 100 * i) for i, b in enumerate("абвгдежзиклмн"))
+        s = sayt(s={"/ceny/": stranica("Цены", "Цены", ceny)})
+        with tempfile.TemporaryDirectory() as t:
+            f = Path(t) / "fakty-kliniki.yaml"
+            f.write_text("ceny:\n  - usluga: Имплант под ключ\n    cena: 58000\n", encoding="utf-8")
+            r = razdel(pusk(s, "--fakty", str(f))[1], "Цены нет в листе фактов")
+        self.assertEqual(1, len(r))
+        self.assertIn("лист фактов неполный", r[0])
+
+    def test_stroka_delitsya_po_cenam(self):
+        self.assertEqual([(30000, "Имплант от 20 000 до 30 000 ₽")], o._po_cenam("Имплант от 20 000 до 30 000 ₽"))
+        self.assertEqual([3990, 5500], [n for n, _ in o._po_cenam("Чистка 3 990 ₽ вместо 5 500 ₽")])
+        self.assertTrue(all("Чистка" in s for _, s in o._po_cenam("Чистка 3 990 ₽ вместо 5 500 ₽")))
+        self.assertEqual({"900 ₽ чистка, 1 500 ₽ отбеливание"}, {s for _, s in o._po_cenam("900 ₽ чистка, 1 500 ₽ отбеливание")})
+
+    def test_uslugi_uznayutsya_po_vsem_formam(self):
+        for slovo, usluga in (("Элайнеры", "элайнеры"), ("Лечение пульпита", "пульпит"), ("Съёмный протез", "протезирование"),
+                              ("Удаление зуба", "удаление"), ("Чистка", "чистка")):
+            self.assertEqual({usluga}, {o.USLUGI[u] for u in o._uslugi_stroki(slovo)}, slovo)
+
+    def test_podlozhnaya_stranica_ne_schitaetsya_zhivoy(self):
+        s = sayt(karta=["/", "/ceny/", "/implantaciya/", "/koronki/", "/viniry/"])
+
+        def vsegda_200(url, ua="", **_):
+            r = s(url, ua)
+            return r if r.kod == 200 else zg.Otvet(200, url, [], r.zagolovki, stranica("Клиника", "Не нашли", "").encode("utf-8"), "")
+        kod, tekst = pusk(vsegda_200)
+        self.assertNotEqual(0, kod)
+        r = razdel(tekst, "Страницы нет, а сайт отвечает")
+        self.assertEqual(["- %s: ответ 200 «Не нашли»" % o.VYDUMANNYY, "- /viniry/: взят: карта"], r)
+        self.assertIn("из них страниц 4", tekst)
+        self.assertEqual([], razdel(pusk(s)[1], "Страницы нет, а сайт отвечает"))
+
+    def test_sayt_obolochka_stranic_ne_teryaet(self):
+        lico = stranica("Клиника «Лилия» в Энске", "Стоматология в Энске", "<p>%s</p>" % VODA["blog"])
+
+        def obolochka(url, ua="", **_):          # сайт на скрипте: на любой адрес отдаёт одно и то же
+            r = sayt()(url, ua)
+            return r if url.endswith((".txt", ".xml")) else zg.Otvet(200, url, [], r.zagolovki, lico.encode("utf-8"), "")
+        tekst = pusk(obolochka)[1]
+        self.assertIn("из них страниц 4", tekst)
+        self.assertEqual(1, len(razdel(tekst, "Страницы нет, а сайт отвечает")))
+
+    def test_chuzhaya_karta_v_robots(self):
+        s = sayt()
+
+        def chuzhaya(url, ua="", **_):
+            r = s(url, ua)
+            if url.endswith("/robots.txt"):
+                return zg.Otvet(200, url, [], r.zagolovki, b"User-agent: *\nAllow: /\nSitemap: https://dev.example/sitemap.xml\n", "")
+            return zg.Otvet(0, url, [], Message(), b"", "net otveta") if url.startswith("https://dev.example") else r
+        tekst = pusk(chuzhaya)[1]
+        r = razdel(tekst, "Карта сайта")
+        self.assertEqual(1, len(r), tekst)
+        self.assertIn("https://dev.example/sitemap.xml", r[0])
+        self.assertIn("рабочая карта лежит здесь: %s/sitemap.xml" % K, r[0])
+        self.assertIn("в карте сайта 4", tekst)
+        self.assertEqual([], razdel(pusk(s)[1], "Карта сайта"))
+
+    def test_gromkie_slova_i_garantiya(self):
+        telo = "<p>Лечим без боли. Гарантия на работу 24 месяца.</p><p>%s</p>" % VODA["implant"]
+        s = sayt(s={"/implantaciya/": stranica("Имплантация зубов в Энске", "Имплантация зубов", telo),
+                    "/blog/bol/": stranica("Как пройти без боли в Энске", "Лечение без боли", "<p>Без боли.</p>")})
+        nachalo = "Обещания и сравнения"
+        with tempfile.TemporaryDirectory() as t:
+            f = Path(t) / "fakty-kliniki.yaml"
+            for fakt, stroki in (("usloviya:", 2), ("usloviya:\n  posle_lecheniya: гарантия на работу 24 месяца", 1)):
+                f.write_text(fakt + "\nceny:\n  - usluga: Имплант под ключ\n    cena: 58000\n", encoding="utf-8")
+                r = razdel(pusk(s, "--fakty", str(f))[1], nachalo)
+                self.assertEqual(stroki, len(r), "%s: %s" % (fakt, r))
+        r = razdel(pusk(s)[1], nachalo)          # листа фактов нет: о гарантии не судим
+        self.assertEqual(1, len(r))
+        self.assertIn("(/implantaciya/)", r[0])  # статья о боли не в счёт
+
+    def test_nedopisannyy_tekst_i_proshedshiy_srok(self):
+        telo = "<p>Lorem ipsum dolor sit amet.</p><p>Скидка до %s.</p>"
+        for srok, proshlo in (("31 января 2020 года", 1), ("5 марта 2021", 1), ("01.02.21", 1), ("31 мая 2099 года", 0)):
+            s = sayt(s={"/koronki/": stranica("Коронки на зубы в Энске", "Коронки", telo % srok)})
+            kod, tekst = pusk(s)
+            self.assertEqual(3, kod)
+            self.assertEqual(1, len(razdel(tekst, "Недописанный текст")))
+            self.assertEqual(proshlo, len(razdel(tekst, "Срок уже прошёл")), srok)
+
+    def test_net_rekvizitov_i_soglasiya(self):
+        s0 = sayt()
+        golye = {a: s0(K + a).telo.decode("utf-8").replace(PODVAL, "") for a in ("/", "/ceny/", "/implantaciya/", "/koronki/")}
+        golye["/koronki/"] = golye["/koronki/"].replace("</main>", '<form action="/f"><input name="tel"></form></main>')
+        r = razdel(pusk(sayt(s=golye))[1], "На всём сайте не встретилось")
+        self.assertEqual(5, len(r), r)
+        self.assertIn("согласие на обработку данных у формы (форма есть: /koronki/)", r[-1])
 
     def test_zovyot_ostavit_zayavku_bez_formy(self):
         zov = "<p>Имплант под ключ 58 000 ₽. Оставьте заявку, и мы перезвоним.</p><p>%s</p>" % VODA["implant"]

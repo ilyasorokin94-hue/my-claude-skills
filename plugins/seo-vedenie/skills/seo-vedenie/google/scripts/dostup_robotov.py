@@ -295,11 +295,18 @@ def _imya_tega(el):
 
 
 def prochitat_karty(koren, robots, otkryt):
-    """Сайт -> {"adresa": {адрес: lastmod}, "karty": [(адрес, что вышло)], "iz_robots": bool}."""
-    iz_robots = list((robots["razbor"] or {}).get("sitemap", ()))
-    ochered = [urljoin(koren + "/", a) for a in iz_robots] or [koren + "/sitemap.xml"]
+    """Сайт -> {"adresa": {адрес: lastmod}, "karty": [(адрес, что вышло)], "iz_robots": [адреса карт из robots.txt]}.
+
+    Карта из robots.txt пуста или не открылась: пробуем свою /sitemap.xml, она часто лежит рядом с неверной строкой."""
+    svoya = koren + "/sitemap.xml"
+    iz_robots = [urljoin(koren + "/", a) for a in (robots["razbor"] or {}).get("sitemap", ())]
+    ochered = list(iz_robots) or [svoya]
     adresa, karty, videli = {}, [], set()
-    while ochered and len(karty) < KART_NE_BOLSHE:
+    while len(karty) < KART_NE_BOLSHE:
+        if not ochered and not adresa and svoya not in videli:
+            ochered = [svoya]
+        if not ochered:
+            break
         a = ochered.pop(0)
         if a in videli:
             continue
@@ -324,7 +331,7 @@ def prochitat_karty(koren, robots, otkryt):
             else:
                 adresa[polya["loc"]] = polya.get("lastmod", "")
         karty.append((a, "%d %s" % (shtuk, sklonenie(shtuk, "адрес", "адреса", "адресов"))))
-    return {"adresa": adresa, "karty": karty, "iz_robots": bool(iz_robots), "ostalos": len(ochered)}
+    return {"adresa": adresa, "karty": karty, "iz_robots": iz_robots, "ostalos": len(ochered)}
 
 
 def klyuch(url):
@@ -341,11 +348,16 @@ def proverit_kartu(koren, karta, adresa, segodnya, itog):
         itog.pomeha(ZHELTOE, "карта сайта не открывается: %s" % "; ".join(c for _, c in karta["karty"][:2]),
                     "дать рабочую карту и вписать её в robots.txt")
         return
+    bitye = [k for k in karta["karty"] if k not in otkrytye]
+    v_robots = [k for k in bitye if k[0] in karta["iz_robots"]]
     if not karta["iz_robots"]:
         itog.pomeha(ZHELTOE, "в robots.txt нет строки Sitemap", "дописать адрес карты")
-    for a, chto in karta["karty"]:
-        if not chto[:1].isdigit():
-            itog.pomeha(SVEDENIE, "карта %s: %s" % (put(a), chto), "убрать из robots.txt или починить")
+    elif v_robots:
+        itog.pomeha(ZHELTOE, "карта из robots.txt не открывается: %s" % "; ".join("%s, %s" % k for k in v_robots)[:200],
+                    "вписать рабочую: %s" % otkrytye[0][0])
+    for a, chto in bitye:
+        if (a, chto) not in v_robots:
+            itog.pomeha(SVEDENIE, "часть карты сайта %s: %s" % (a, chto), "убрать её из общей карты или починить")
     est = {klyuch(a) for a in karta["adresa"]}
     for a in adresa:
         vnutri = klyuch(a) in est
@@ -418,7 +430,9 @@ def proverit_zaprety(url, o, s, itog):
         itog.pomeha(ZHELTOE, "%s: несколько разных canonical" % put(url), "оставить один")
     elif klyuch(kanon[0]) != klyuch(url):
         itog.stroka(url, "canonical", NET, "ведёт на " + kanon[0])
-        itog.pomeha(KRASNOE, "%s: canonical ведёт на другую страницу %s" % (put(url), put(kanon[0])),
+        chuzhoy = zg.hozyain(kanon[0]) != zg.hozyain(url)
+        itog.pomeha(KRASNOE, "%s: canonical ведёт на %s %s" % (
+            put(url), "чужой сайт" if chuzhoy else "другую страницу", kanon[0] if chuzhoy else put(kanon[0])),
                     "указать саму страницу, если она нужна в поиске")
     else:
         itog.stroka(url, "canonical", DA, "на саму страницу")

@@ -278,6 +278,12 @@ class Stranica(unittest.TestCase):
         self.assertEqual(kod, 3)
         self.assertIn("canonical ведёт на другую страницу", tekst)
 
+    def test_canonical_na_chuzhoy_sayt(self):
+        html = (STRANICA % ("", TEKST)).replace('href="https://klinika.ru/implantaciya/"', 'href="https://dev.example/implantaciya/"')
+        kod, tekst, _ = pusk(Sayt(stranica=otvet(200, html)))
+        self.assertEqual(kod, 3)
+        self.assertIn("canonical ведёт на чужой сайт https://dev.example/implantaciya/", tekst)
+
     def test_pustaya_obolochka(self):
         kod, tekst, _ = pusk(Sayt(stranica=otvet(200, "<html><body><div id=app></div><script src=/a.js></script></body></html>")))
         self.assertEqual(kod, 3)
@@ -315,6 +321,22 @@ class Karta(unittest.TestCase):
         self.assertIn("страницы нет в карте сайта", tekst)
         _, tekst, _ = pusk(Sayt(kart="<html>не карта"))
         self.assertIn("карта сайта не открывается", tekst)
+
+    def test_v_robots_chuzhaya_karta_a_svoya_est(self):
+        _, tekst, tabl = pusk(Sayt(robots="User-agent: *\nAllow: /\nSitemap: https://dev.example/sitemap.xml\n"))
+        self.assertIn("карта из robots.txt не открывается: https://dev.example/sitemap.xml", tekst)
+        self.assertIn("рабочую: https://klinika.ru/sitemap.xml", tekst)
+        self.assertEqual(tekst.count("dev.example"), 1, "одна помеха, без повтора: " + tekst)
+        self.assertEqual(nayti(tabl, "страница в карте сайта")["itog"], d.DA)
+        self.assertNotIn("карта из robots.txt не открывается", pusk(Sayt())[1])
+
+    def test_chast_karty_ne_otkryvaetsya(self):
+        s = Sayt(kart="<sitemapindex><sitemap><loc>https://klinika.ru/s1.xml</loc></sitemap>"
+                      "<sitemap><loc>https://klinika.ru/s2.xml</loc></sitemap></sitemapindex>")
+        s.otvety["https://klinika.ru/s1.xml"] = otvet(200, karta(["https://klinika.ru/implantaciya/"]))
+        _, tekst, _ = pusk(s)
+        self.assertIn("часть карты сайта https://klinika.ru/s2.xml: ответ 404", tekst)
+        self.assertNotIn("карта из robots.txt не открывается", tekst)
 
     def test_vlozhennaya(self):
         s = Sayt(kart='<sitemapindex><sitemap><loc>https://klinika.ru/s1.xml</loc></sitemap></sitemapindex>')

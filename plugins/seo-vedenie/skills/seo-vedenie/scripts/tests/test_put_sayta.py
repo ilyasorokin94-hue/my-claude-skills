@@ -361,6 +361,26 @@ class Hod(Put):
         self.assertLess(t.index("Сначала решение руководителя:"), t.index("Следующий шаг:"))
         self.assertEqual(t.count("разрешить правку robots.txt"), 1 + t.split("Сначала")[0].count("разрешить правку robots.txt"))
 
+    def test_nazyvaet_shag_kotoryy_stoit_ranshe_i_zhdyot(self):
+        """Спрос ждёт ответа о фокусе, дальше идёт переезд: говорим почему, а не молча перескакиваем этап."""
+        ryady = self.ryady("б")
+        self.zakryt(ryady, "1.1", "1.4", "1.6")
+        for r in ryady:
+            if r["shag"] in ("1.2", "1.3"):
+                r.update({"status": "ждём руководителя", "sleduyushchee": "ответ", "srok": "2026-03-10"})
+        s = self.gde(ryady, "б")
+        self.assertEqual(s["sleduyushchiy"]["shag"], "3.2")
+        self.assertEqual((s["ranshe_stoit"]["shag"], [z["shag"] for z in s["ranshe_stoit"]["zhdyot"]]), ("4.1", ["1.3"]))
+        self.assertIn("По порядку раньше стоит 4.1", ps.tekst_gde(s))
+        self.zakryt(ryady, "1.3")
+        s = self.gde(ryady, "б")
+        self.assertEqual((s["sleduyushchiy"]["shag"], s["ranshe_stoit"]), ("4.1", None))
+
+    def test_snimok_neyrosetey_vykladku_ne_derzhit(self):
+        """Спрашивать нейросети некому: страницы всё равно выходят."""
+        for vhod in ("а", "б", "в"):
+            self.assertIn("5.8", [k for _, _, k in self.proyti(vhod, ("2.7",))[0]], "вход «%s», молчит 2.7" % vhod)
+
     def test_vtoroe_napravlenie_ne_zhdyot_suda_pervogo(self):
         ryady = self.ryady()
         for k in [r["shag"] for r in ryady if r["napravlenie"]]:
@@ -417,8 +437,21 @@ class Fayl(Put):
         self.assertEqual(kod, 0, vyvod)
         self.assertIn("Записано: 1.1 Профиль сайта, «готово».", vyvod)
         self.assertIn("Следующий шаг: 1.2", vyvod)
+        self.assertIn("Списком покажет команда gde.", vyvod)     # после отметки коротко, без длинных списков
+        self.assertNotIn("Рядом, не дожидаясь", vyvod)
+        self.assertLess(len(vyvod), 2000)
         r = ps.prochitat(self.put)[1][0]
         self.assertEqual((r["status"], r["data"], r["dokazatelstvo"]), ("готово", "2026-03-02", "seo/profil.md"))
+
+    def test_otmetit_nazyvaet_nezakrytoe_ranshe(self):
+        self.nachat()
+        kod, vyvod = self.otmetit("2.3", "--status", "готово", "--dokazatelstvo", "seo/razbory/otchet.md")
+        self.assertEqual(kod, 0, vyvod)   # запись не запрещаем: дело могли сделать по-другому
+        self.assertIn("ещё не закрыты: 2.2 ", vyvod)
+        self.assertNotIn("ещё не закрыты", self.otmetit("2.4", "--status", "в работе")[1])
+        for k in ("1.1", "2.2"):
+            _, vyvod = self.otmetit(k, "--status", "готово", "--dokazatelstvo", "seo/profil.md")
+        self.assertNotIn("ещё не закрыты", vyvod)
 
     def test_otmetit_ne_verit_na_slovo(self):
         self.nachat()
@@ -485,6 +518,16 @@ class Fayl(Put):
         for pole in ("imya", "prosto", "gotovo", "dokazatelstvo"):
             self.assertIn(s[pole], vyvod)
         self.assertEqual(tiho(["shag", "9.99"])[0], 2)
+
+    def test_shag_nazyvaet_poryadok_svoego_vhoda(self):
+        _, vyvod = tiho(["shag", "5.8"])
+        stroki = {v: next((s for s in vyvod.splitlines() if s.startswith("- Вход «%s»" % v)), "") for v in "абв"}
+        self.assertEqual(stroki["а"], "")   # у работающего сайта порядок общий
+        for v in "бв":
+            nazvano = re.findall(r"\d+\.\d+", stroki[v])
+            self.assertEqual(nazvano, ps.ranshe(self.d, v, "5.8"))
+            self.assertIn("6.4", nazvano)
+        self.assertNotIn("Вход «", tiho(["shag", "1.1"])[1])   # порядок у всех один: лишних строк нет
 
     def test_novyy_shag_metodiki_vstaet_sam(self):
         self.nachat()
@@ -607,13 +650,29 @@ class Svod(Put):
         self.assertEqual(r["nakopilos"], [])
         self.assertIn("путь сайта не заведён (seo/put.tsv)", r["svedeniya"])
 
+    def test_storozh_ne_prosit_snimok_do_otkrytiya(self):
+        """Сайта ещё нет: монитору не на что смотреть. Открыли, и напоминание возвращается."""
+        prosit = "снимка сайта ещё нет: запусти monitor_vnedreniya.py"
+
+        def svedeniya():
+            return storozh.proverit_kliniku({"klinika": "Первая", "baza": self.papka, "etap": "ведение"}, DEN)["svedeniya"]
+
+        self.assertIn(prosit, svedeniya())
+        self.put.unlink()
+        tiho(["nachat", str(self.put), "--sayt", "Новая", "--vhod", "б"] + SEGODNYA)
+        self.assertIn("сайт ещё не открыт, снимать нечего", svedeniya())
+        self.assertNotIn(prosit, svedeniya())
+        tiho(["otmetit", str(self.put), "3.8", "--status", "готово", "--dokazatelstvo", "приёмка"] + SEGODNYA)
+        self.assertIn(prosit, svedeniya())
+
 
 class ListFaktov(unittest.TestCase):
-    """Проверка текста читает лист фактов целиком: в пустом шаблоне не должно быть ни цифр, ни слов-пропусков."""
+    """Пустой шаблон листа фактов ничего не разрешает и ничего не запрещает: в нём нет ни цифр, ни слов."""
 
     def test_shablon_nichego_ne_razreshaet(self):
         tekst = (ps.KOREN / "shablony" / "fakty-kliniki.yaml").read_text(encoding="utf-8")
         self.assertEqual(proverka_teksta.chisla_faktov(tekst), set())
+        self.assertEqual(proverka_teksta.chasti_faktov(tekst)[2], [])
         for pravilo in proverka_teksta.ZAKON:
             if pravilo[3]:
                 self.assertIsNone(re.search(pravilo[3], tekst.lower()), "шаблон снимает запрет: %s" % pravilo[0])

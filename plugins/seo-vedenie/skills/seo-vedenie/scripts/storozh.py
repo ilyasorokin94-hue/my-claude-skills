@@ -294,6 +294,16 @@ def propusknaya(sost, segodnya, okon=3):
     return statistics.median(po_oknam), po_oknam
 
 
+def do_otkrytiya(seo):
+    """Новый сайт (вход «б»), шаг открытия ещё не закрыт: монитору не на что смотреть."""
+    try:
+        d = put_sayta.istochnik()
+        shapka, ryady = put_sayta.prochitat_i_proverit(d, Path(seo) / "put.tsv")
+    except (put_sayta.OshibkaPuti, UnicodeDecodeError, OSError):
+        return False
+    return shapka["вход"] == "б" and not put_sayta.zakryt_shag(d, ryady, "3.8")
+
+
 def put_kliniki(seo, segodnya):
     """Путь сайта -> (дела, строки сведений). Файла пути нет: сведения об этом."""
     put = Path(seo) / "put.tsv"
@@ -400,7 +410,8 @@ def proverit_kliniku(klinika, segodnya):
     pauza = (klinika.get("etap") or "").lower().startswith("пауза")
     if not seo.is_dir():
         dela.append({"vid": "база", "dney": None, "derzhit": "агент",
-                     "tekst": "нет папки seo/ в %s: начни со знакомства" % klinika["baza"]})
+                     "tekst": "нет папки seo/ в %s: начни со знакомства; сайта ещё нет: первый день по "
+                              "put/novyy-sayt.md" % klinika["baza"]})
         return rez
     if pauza:
         sv.append("клиника на паузе: путь не смотрим")
@@ -430,7 +441,8 @@ def proverit_kliniku(klinika, segodnya):
     sv.append("последний разбор %s, %d дн. назад" % (posledniy.isoformat(), (segodnya - posledniy).days)
               if posledniy else "разборов ещё не было")
     sv.append("снимок сайта от %s, %d дн. назад" % (d_mon.isoformat(), (segodnya - d_mon).days)
-              if d_mon else "снимка сайта ещё нет: запусти monitor_vnedreniya.py")
+              if d_mon else "сайт ещё не открыт, снимать нечего" if do_otkrytiya(seo) else
+              "снимка сайта ещё нет: запусти monitor_vnedreniya.py")
     sv += sved_zhurnala
     rez["podoshlo"] = podoshlo(seo, segodnya) if not pauza else []
     if rez["podoshlo"]:

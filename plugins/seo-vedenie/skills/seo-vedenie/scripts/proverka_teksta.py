@@ -14,12 +14,19 @@
 - числа: каждое число с единицей (₽, %, лет, мин, дней…) или после «от»,
   «до», «стаж» должно быть в файле фактов клиники (--fakty, например
   seo/fakty-kliniki.yaml). Нет в фактах: заменить на «[уточнить]» или
-  внести в реестр с источником. Файла фактов нет: флаг «не сверено»;
-- плейсхолдеры: [цена], {город}, XXX, TODO, «N ₽», «???». «[уточнить]» в
-  черновике норма, в ТЗ и на сайте значит «не готово»;
+  внести в реестр с источником. Файла фактов нет: флаг «не сверено».
+  Комментарии листа фактов и вопросы клинике без ответа фактами не считаются.
+  Общее медицинское число берём из раздела medicina, если у записи есть ссылка
+  на документ (рекомендации, инструкция): без неё число ниоткуда;
+- плейсхолдеры: [цена], {город}, XXX, TODO, «N ₽», «???». «[уточнить: что
+  именно]» в черновике норма, до пяти мест на страницу: больше значит анкета, а
+  не текст. В ТЗ и на сайте любое такое место значит «не готово»;
+- у файла статьи по бланку проверяем только саму статью, без задания и галочек;
 - суммы цен («итого», «в сумме», «под ключ за»): флаг, складывать цены
   можно, только если клиника так продаёт;
-- стоп-лист клиники (--stop-list, слово или фраза в строке);
+- слова, от которых клиника отказалась: поле chego_ne_govorim листа фактов, с
+  окончаниями («пожизненная гарантия» ловит и «пожизненную гарантию»); тот же
+  список можно дать файлом (--stop-list, слово или фраза в строке);
 - повторы: в тексте от 200 слов одно слово с его формами занимает больше 7 %
   (так у трёх из 79 страниц клиник, на которых снимали порог) или город
   стоит чаще, чем раз в сто слов (у четырёх из 79). Это флаг «перечитать»,
@@ -53,10 +60,14 @@ TITLE_MAX, DESCRIPTION_MAX = 70, 160
 # Пороги повторов сняты 26.12.2026 с 79 страниц стоматологий (данные PR-CY, CC BY 4.0, https://pr-cy.ru/news/p/10760-ai-citations-alice-google-research). Это не норма поисковика.
 POVTOR_SLOV, POVTOR_DOLYA, GOROD_DOLYA, GOROD_RAZ = 200, 0.07, 0.01, 4
 
+# «Система № 1» в прайсе, «кабинет № 1», «поликлиника № 1»: это номер, а не первое место в городе.
+PROSTO_NOMER = "".join(r"(?<!%s\s)" % s for s in (
+    r"систем\w", "кабинет", r"кабинет\w", "корпус", r"корпус\w", r"поликлиник\w", r"больниц\w", "филиал", r"филиал\w",
+    "этап", r"этап\w", "шаг", r"приложени\w", r"таблиц\w", "пункт", r"пункт\w", "вариант", "вопрос", r"школ\w"))
 # (метка, регулярное выражение, статья, основа для подтверждения фактами или None)
 ZAKON = (
     ("«лучший»", r"\bлучш(?:ий|ая|ее|ие|его|ей|их|им|ими|ую)\b", "ст. 5", None),
-    ("«№ 1», «первый»", r"№\s*1\b|номер\s+(?:один|1)\b|\bпервы[йея]\s+в\s+(?:город|регион|росси|област)", "ст. 5", None),
+    ("«№ 1», «первый»", PROSTO_NOMER + r"№\s*1\b|\bномер\s+(?:один|1)\b|\bпервы[йея]\s+в\s+(?:город|регион|росси|област)", "ст. 5", None),
     ("превосходная степень", r"\bсам(?:ый|ая|ое|ые|ого|ой|ых)\s+(?:эффективн|безопасн|над[её]жн|современн|лучш|"
                              r"качественн|опытн|известн|низк|доступн|выгодн)", "ст. 5", None),
     ("«гарантия»", r"\bгарант(?:ия|ии|ию|ией|ируем|ирует|ированн\w*|ировать)\b", "ст. 5, для медизделий ст. 24", "гарант"),
@@ -65,6 +76,9 @@ ZAKON = (
     ("«бесплатно»", r"\bбесплатн\w*", "ст. 5", "бесплатн"),
     ("«вылечим», излечение", r"\bвылеч(?:им|ат|у|ит)\b|\bизлечени\w*|\bизлеч(?:им|ат|ит)\b|навсегда\s+избав|избави\w*\s+навсегда",
      "ст. 24", None),
+    ("«навсегда», «пожизненно»", r"\bпожизненн\w*|\bна\s+всю\s+жизнь\b|\bнавсегда\s+(?:забуд|реш|сохран|верн|останет)\w*|"
+                                 r"\b(?:забуд|реш|сохран|верн|улыбк|результат)\w*\s+(?:\w+\s+){0,3}навсегда\b",
+     "ст. 5, для медизделий ст. 24", "пожизненн"),
     ("«безопасно»", r"\bбезопасн(?:ый|ая|ое|о|а|ы|ые|ого|ой|ых)\b|\bабсолютно\s+безопасн", "ст. 5, для медизделий ст. 24", "безопасн"),
     ("без противопоказаний и побочных", r"\bбез\s+(?:противопоказ|побочн|осложнен|риск)\w*", "ст. 5, для медизделий ст. 24", None),
     ("исключительность", r"\bуникальн\w+\s+(?:метод|методик|технолог|подход)|не\s+имеет\s+аналог|\bединственн\w+\s+в\s+(?:город|регион)",
@@ -72,12 +86,18 @@ ZAKON = (
     ("благодарности пациентов", r"благодар\w*\s+(?:наш\w*\s+)?пациент|пациенты\s+благодар", "ст. 24", None),
 )
 PLACEHOLDER = re.compile(
-    r"\[(?!уточнить\])[^\]\n]{1,40}\](?!\()|\{[^}\n]{1,40}\}|\b(?:XX+|ХХ+|NN+|TODO|TBD)\b|lorem\s+ipsum|"
+    r"\[(?!уточнить\b)[^\]\n]{1,40}\](?!\()|\{[^}\n]{1,40}\}|\b(?:XX+|ХХ+|NN+|TODO|TBD)\b|lorem\s+ipsum|"
     r"\bN\s*(?:₽|руб)|\?{2,}", re.I)
-UTOCHNIT = re.compile(r"\[уточнить\]", re.I)
+UTOCHNIT = re.compile(r"\[уточнить\b[^\]\n]*\]?", re.I)      # и «[уточнить: сколько приёмов]», и перенос строки внутри
+PROPUSKOV = 5                                                # больше на странице: это анкета врачу, а не текст
+GALOCHKA = re.compile(r"^\s*[-*]\s*\[[ xXхХ]\]")
 SUMMA = re.compile(r"\bитого\b|\bв\s+сумме\b|общая\s+стоимость|всего\s+за\b|в\s+общей\s+сложности|под\s+ключ\s+за", re.I)
-CHISLO = re.compile(r"(?<![\w.,/-])(\d{1,3}(?:[  ]\d{3})+|\d+)(?:[.,](\d+))?(?![\w.]*\d)")
-EDINICA = re.compile(r"^\s*(?:₽|руб|р\.|%|лет|год|мес|дн|день|дней|недел|час|мин|шт|раз|сеанс|процедур|визит|"
+ODNO = r"(\d{1,3}(?:[  ]\d{3})+|\d+)(?:[.,](\d+))?"
+CHISLO = re.compile(r"(?<![\w.,/-])" + ODNO + r"(?![\w.]*\d)")
+# «4-6 месяцев», «1,5–2 мм», «27 900-35 000 ₽»: проверяем оба конца. Даты, время и телефоны сюда не попадают.
+DIAPAZON = re.compile(r"(?<![\w.,:/–—-])" + ODNO + r"\s?[-–—]\s?" + ODNO + r"(?![\w.:/–—-]*\d)")
+CHASY = re.compile(r"(?<![\d:])(\d{1,2}):[0-5]\d(?![\d:])")
+EDINICA = re.compile(r"^\s*(?:₽|руб|р\.|%|процент|тыс|лет|год|мес|дн|день|дней|недел|сут|час|мин|шт|раз|сеанс|процедур|визит|при[её]м|"
                      r"имплант|зуб|см|мм|мл|мг|°)", re.I)
 PERED = re.compile(r"(?:\bот|\bдо|\bза|\bстаж\w*|\bцен\w*|\bстоимост\w*|\bскидк\w*)\s*$", re.I)
 EMODZI = re.compile("[\U0001F300-\U0001FAFF☀-➿⭐⬆✅❌✔✨]")
@@ -96,13 +116,120 @@ def norm_chislo(celoe, drob=None):
 
 def chisla_faktov(tekst):
     """Все числа файла фактов (любой формат: YAML, MD, CSV) -> множество канонических строк."""
-    return {norm_chislo(m.group(1), m.group(2)) for m in CHISLO.finditer(tekst or "")}
+    rez = {norm_chislo(m.group(1), m.group(2)) for m in CHISLO.finditer(tekst or "")}
+    for m in DIAPAZON.finditer(tekst or ""):
+        rez |= {norm_chislo(m.group(1), m.group(2)), norm_chislo(m.group(3), m.group(4))}
+    return rez | {norm_chislo(m.group(1)) for m in CHASY.finditer(tekst or "")}
+
+
+def chisla_teksta(s):
+    """Числа строки, которые что-то утверждают: с единицей или после «от», «стаж» -> [(как написано, варианты, место)]."""
+    rez, zanyato = [], []
+    for m in DIAPAZON.finditer(s):
+        zanyato.append(m.span())
+        rez += [(m, m.group(1), m.group(2)), (m, m.group(3), m.group(4))]
+    for m in CHISLO.finditer(s):
+        if not any(a <= m.start() < b for a, b in zanyato):
+            rez.append((m, m.group(1), m.group(2)))
+    itog = []
+    for m, celoe, drob in sorted(rez, key=lambda x: x[0].start()):
+        do, posle = s[:m.start()], s[m.end():]
+        if re.search(r"\d[.:/-]$", do) or re.match(r"^[.:/-]\d", posle) or re.search(r"[ПКHОRУЭТ]-$", do):
+            continue  # даты, время, номера П-N, H-02
+        if not (EDINICA.match(posle) or PERED.search(do)):
+            continue
+        if re.match(r"^\s*год", posle, re.I) and 1900 <= int(re.sub(r"\D", "", celoe)) <= 2100:
+            continue  # «в 2026 году»: это год, а не факт клиники
+        if MESYAC.match(posle):
+            continue  # «до 1 марта»: дата
+        varianty = {norm_chislo(celoe, drob)}
+        if re.match(r"\s*тыс", posle, re.I) and not drob:
+            varianty.add(norm_chislo(celoe + "000"))        # «40 тысяч» и «40 000» одно и то же
+        itog.append((celoe + ("," + drob if drob else ""), varianty, m))
+    return itog
+
+
+YAML_FAKTY = re.compile(r"^(?:klinika|filialy|prays|pod_klyuch|vrachi|usloviya|medicina|voprosy|chego_ne_\w+)\s*:", re.M)
+
+
+def _bez_kommentariya(s):
+    """Строка YAML без хвоста «# …»; решётку внутри кавычек не трогаем."""
+    for m in re.finditer(r"(?:^|\s)#", s):
+        if s[:m.start()].count('"') % 2 == 0:
+            return s[:m.start()]
+    return s
+
+
+def _zaprety(tekst):
+    """Поле chego_ne_govorim -> слова и фразы без кавычек и пояснений: «- "без боли" (закон), лучший» -> 2 шт."""
+    rez = []
+    for s in re.split(r"[,;\n]", re.sub(r"\([^)\n]*\)", "", tekst)):
+        klyuch, dvoetochie, hvost = s.partition(":")
+        s = hvost if dvoetochie and re.fullmatch(r"[\s\-]*[a-z_]+\s*", klyuch) else klyuch
+        s = s.strip(" \t-\"'«»[].")
+        if re.search(r"[A-Za-zА-Яа-яЁё%№]", s):
+            rez.append(s)
+    return rez
+
+
+def _medicina(stroki):
+    """Раздел medicina -> факты, у которых записан документ. Без него число ниоткуда, и мы его не принимаем."""
+    zapisi, pole = [], None
+    for s in stroki:
+        k = re.match(r"\s*(-\s*)?([a-z_]+)\s*:(?!//)(.*)$", s)
+        if k:
+            if k.group(1) or not zapisi:
+                zapisi.append({})
+            pole = k.group(2)
+            zapisi[-1][pole] = k.group(3)
+        elif pole:
+            zapisi[-1][pole] += " " + s.strip()
+    return [z["fakt"] for z in zapisi if z.get("fakt") and re.search(r"\w{3,}", z.get("istochnik", ""))]
+
+
+def chasti_faktov(tekst):
+    """Лист фактов -> (где искать условия, где искать числа, запретные слова). Файл не по бланку берём целиком."""
+    if not YAML_FAKTY.search(tekst or ""):
+        return tekst or "", tekst or "", []
+    usloviya, chisla, nelzya, medicina, blok, otvet = [], [], [], [], "", False
+    for s in map(_bez_kommentariya, tekst.splitlines()):
+        m = re.match(r"([A-Za-z_]+)\s*:(.*)$", s)
+        if m:
+            blok = m.group(1)
+        if blok == "chego_ne_govorim":
+            nelzya.append(m.group(2) if m else s)
+        elif blok == "voprosy":     # вопрос не факт, ответ клиники факт
+            k = re.match(r"\s*(?:-\s*)?([a-z_]+)\s*:(.*)$", s)
+            otvet = k.group(1) == "otvet" if k else otvet
+            chisla.append((k.group(2) if k else s) if otvet else "")
+        elif blok == "medicina":    # общее из документов: числа годятся, условий клиники тут нет
+            medicina.append("" if m else s)
+        else:
+            chisla.append(s)
+            usloviya.append("" if blok == "chego_ne_delaem" else s)
+    return "\n".join(usloviya), "\n".join(chisla + _medicina(medicina)), _zaprety("\n".join(nelzya))
+
+
+def shablon_zapreta(slovo):
+    """«пожизненная гарантия» -> шаблон, который ловит и «пожизненную гарантию»; «100 %» ловит и «100%»."""
+    chasti = [re.escape(w[:-2]) + "[а-яa-z]*" if len(w) >= 6 and w.isalpha() else re.escape(w)
+              for w in re.findall(r"[0-9]+|[a-zа-я]+|[%№]", slovo.lower().replace("ё", "е"))]
+    return r"(?<![0-9a-zа-я])" + r"[^0-9a-zа-я%№]*".join(chasti) + r"(?![0-9a-zа-я])"
+
+
+def _eto_tz(stroki):
+    return any(s.startswith("Должно стать:") for s in stroki)
 
 
 def kuski_dlya_proverki(tekst):
-    """ТЗ -> только «Должно стать» (то, что пойдёт на сайт); иначе весь текст. -> [(номер строки, текст)]."""
+    """То, что пойдёт на сайт -> [(номер строки, текст)]: из ТЗ «Должно стать», из файла статьи сама статья, иначе всё."""
     stroki = tekst.splitlines()
-    if not any(s.startswith("Должно стать:") for s in stroki):
+    if not _eto_tz(stroki):
+        # бланк статьи: задание, вопросы врачу, таблица фактов и галочки на сайт не идут
+        ot = [i for i, s in enumerate(stroki, 1) if re.match(r"##\s*\d*\.?\s*Верх статьи", s)]
+        do = [i for i, s in enumerate(stroki, 1) if re.match(r"##\s*\d*\.?\s*Откуда каждый факт", s)]
+        if ot and do and ot[0] < do[0]:
+            return [(i, s) for i, s in enumerate(stroki, 1) if ot[0] < i < do[0]]
         return [(i, s) for i, s in enumerate(stroki, 1)]
     rez, v_bloke = [], False
     for i, s in enumerate(stroki, 1):
@@ -143,15 +270,38 @@ def _naydeno(uroven, pravilo, i, fragment, chto):
     return {"uroven": uroven, "pravilo": pravilo, "stroka": i, "fragment": fragment.strip()[:140], "chto_delat": chto}
 
 
+def proverit_propuski(tekst, kuski):
+    """Черновик, где «[уточнить]» больше пяти на страницу -> блок. В ТЗ страницы и правки считаем по отдельности."""
+    stroki = tekst.splitlines()
+    granicy = [i for i, s in enumerate(stroki, 1) if s.startswith("## ")] if _eto_tz(stroki) else []
+    schet = {}
+    for i, s in kuski:
+        n = len(UTOCHNIT.findall(s))
+        if n:
+            nachalo = max([g for g in granicy if g < i], default=0)
+            schet[nachalo] = schet.get(nachalo, 0) + n
+    return [_naydeno(BLOK, "«[уточнить]» %d шт.: это анкета, а не текст" % n, g or 1, stroki[g - 1] if g else "весь текст",
+                     "общую медицину взять из рекомендаций (scripts/dokument.py), врачу оставить до %d мест" % PROPUSKOV)
+            for g, n in sorted(schet.items()) if n > PROPUSKOV]
+
+
 def proverit_kuski(kuski, rezhim="tz", fakty=None, stop_list=()):
     """Куски текста -> находки. fakty: текст файла фактов или None."""
     nahodki = []
-    chisla_f = chisla_faktov(fakty) if fakty is not None else None
-    fakty_n = (fakty or "").lower().replace("ё", "е")
+    usloviya, chisla_t, nelzya = chasti_faktov(fakty)
+    chisla_f = chisla_faktov(chisla_t) if fakty is not None else None
+    fakty_n = usloviya.lower().replace("ё", "е")
+    zaprety = [(slovo, shablon_zapreta(slovo)) for slovo in dict.fromkeys(nelzya)]
     zakon_uroven = FLAG_YURISTU if rezhim == "sayt" else BLOK
     obshchiy = FLAG if rezhim == "sayt" else BLOK
     bez_faktov = []
     for i, s in kuski:
+        s = GALOCHKA.sub("", s)
+        n_utochnit = len(UTOCHNIT.findall(s))
+        if n_utochnit and rezhim != "chernovik":
+            nahodki.append(_naydeno(obshchiy, "«[уточнить]» %d шт.: текст не готов к выкладке" % n_utochnit, i, s,
+                                    "получить факт у клиники, внести в реестр фактов"))
+        s = UTOCHNIT.sub(" ", s)        # слова и числа внутри вопроса врачу ещё не утверждение
         nizh = s.lower().replace("ё", "е")
         for metka, shablon, statya, osnova in ZAKON:
             for m in re.finditer(shablon, nizh, re.I):
@@ -164,38 +314,29 @@ def proverit_kuski(kuski, rezhim="tz", fakty=None, stop_list=()):
                 break
         for m in PLACEHOLDER.finditer(s):
             nahodki.append(_naydeno(obshchiy, "плейсхолдер «%s»" % m.group(0), i, okno(s, m),
-                                    "подставить факт клиники или «[уточнить]» и вопрос клинике"))
+                                    "подставить факт клиники или «[уточнить: что именно]» и вопрос клинике"))
         for m in smes_alfavitov(s):
             nahodki.append(_naydeno(obshchiy, "латинские буквы в русском слове «%s»: %s" % (
                 m.group(0), ", ".join(sorted(set(LATINICA.findall(m.group(0)))))), i, okno(s, m),
                 "набрать слово заново русскими буквами: поиск его не узнаёт"))
-        n_utochnit = len(UTOCHNIT.findall(s))
-        if n_utochnit and rezhim != "chernovik":
-            nahodki.append(_naydeno(obshchiy, "«[уточнить]» %d шт.: текст не готов к выкладке" % n_utochnit, i, s,
-                                    "получить факт у клиники, внести в реестр фактов"))
         if SUMMA.search(s):
             nahodki.append(_naydeno(FLAG, "сумма цен", i, s,
                                     "складывать цены можно, только если клиника так продаёт (комплекс в прайсе)"))
         for slovo in stop_list:
             if slovo and slovo.lower().replace("ё", "е") in nizh:
                 nahodki.append(_naydeno(obshchiy, "стоп-лист клиники: «%s»" % slovo, i, s, "убрать"))
-        for m in CHISLO.finditer(s):
-            do = s[:m.start()]
-            posle = s[m.end():]
-            if re.search(r"\d[.:/-]$", do) or re.match(r"^[.:/-]\d", posle) or re.search(r"[ПКHОRУЭТ]-$", do):
-                continue  # даты, время, номера П-N, H-02
-            if not (EDINICA.match(posle) or PERED.search(do)):
-                continue
-            if re.match(r"^\s*год", posle, re.I) and 1900 <= int(re.sub(r"\D", "", m.group(1))) <= 2100:
-                continue  # «в 2026 году»: это год, а не факт клиники
-            if MESYAC.match(posle):
-                continue  # «до 1 марта»: дата
-            kanon = norm_chislo(m.group(1), m.group(2))
+        for slovo, shablon in zaprety:
+            m = re.search(shablon, nizh)
+            if m:
+                nahodki.append(_naydeno(obshchiy, "клиника так не говорит: «%s»" % slovo, i, okno(s, m),
+                                        "убрать: слово стоит в chego_ne_govorim листа фактов"))
+        for chislo, varianty, m in chisla_teksta(s):
             if chisla_f is None:
-                bez_faktov.append((i, m.group(0)))
-            elif kanon not in chisla_f:
-                nahodki.append(_naydeno(obshchiy, "число «%s» не из фактов клиники" % m.group(0).strip(), i, okno(s, m),
-                                        "заменить на «[уточнить]» или внести в реестр фактов с источником и датой"))
+                bez_faktov.append((i, chislo))
+            elif not varianty & chisla_f:
+                nahodki.append(_naydeno(obshchiy, "число «%s» не из фактов клиники" % chislo, i, okno(s, m),
+                                        "внести в реестр фактов с источником и датой или заменить на «[уточнить: что именно]»; "
+                                        "общее медицинское число: раздел medicina со ссылкой на документ"))
     if bez_faktov:
         nahodki.append(_naydeno(FLAG, "чисел не сверено: %d (файла фактов нет)" % len(bez_faktov), bez_faktov[0][0],
                                 ", ".join(c for _, c in bez_faktov[:8]),
@@ -291,7 +432,8 @@ def main(argv=None):
     for put in a.fayly:
         tekst = Path(put).read_text(encoding="utf-8")
         kuski = kuski_dlya_proverki(tekst)
-        for n in proverit_kuski(kuski, a.rezhim, fakty, stop) + proverit_povtory(kuski, fakty):
+        propuski = proverit_propuski(tekst, kuski) if a.rezhim == "chernovik" else []
+        for n in proverit_kuski(kuski, a.rezhim, fakty, stop) + propuski + proverit_povtory(kuski, fakty):
             n["fayl"] = put
             vse.append(n)
         if a.meta:

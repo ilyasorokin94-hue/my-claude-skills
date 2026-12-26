@@ -34,7 +34,7 @@ spravochnik/oshibki-modeli.md. Находка: «нарушение» (отчё�
 Примеры:
   python lint_otcheta.py <база>/seo/razbory/2026-12-14/otchet.md
   python lint_otcheta.py otchet.md --dannye <база>/seo/dannye/2026-12 --manifest <база>/seo/dannye/2026-12/api-14/manifest.json
-  python lint_otcheta.py <база>/seo/razbory/2026-12-14/korotko.md --korotko
+  python lint_otcheta.py <база>/seo/razbory/2026-12-14/korotko.md --korotko [--dannye <база>/seo/dannye/2026-12]
   python lint_otcheta.py <база>/seo/otchety/2026-12-28.md --klinike
 """
 import argparse
@@ -63,7 +63,7 @@ NE_SCHETNYE = re.compile(r"позици|мест[оае]|ctr|доля|%|икс|�
 Z_YAVNO = re.compile(r"\bz\s*=\s*(−|-)?\s*(\d+(?:[.,]\d+)?)", re.I)
 PROGNOZ = re.compile(r"прогноз|ожида\w*|жд[её]м\s+\+|прирост\s+\+", re.I)
 KLIKI_CHISLO = re.compile(r"(\+?\s*" + CHISLO + r")(\s*(?:–|-|\u2014)\s*\+?" + CHISLO + r")?\s*(?:клик|переход|заяв)", re.I)
-CHASTOTA = re.compile(r"(частот\w*|спрос\w*)[^.|;]{0,30}?\d", re.I)
+CHASTOTA = re.compile(r"\b(частот\w*|спрос(?:а|у|ом|е)?\b)[^.|;]{0,30}?\d", re.I)  # «спросили 05.12» это не спрос
 KONEC_FRAZY = re.compile(r"[.;!?](?:\s|$)")
 ODNO_CHISLO = re.compile(r"^[+−-]?\s*\d[\d \u00a0]*(?:[.,]\d+)?$")
 ISTOCHNIK_CHASTOTY = re.compile(r"вордстат|wordstat|показ|вебмастер|search\s+console|метрик", re.I)
@@ -107,6 +107,7 @@ PROGNOZ_SLOVOM = re.compile(r"(?:прогноз|ожида|жд[её]м|прин
                             r"(?:(?:–|-|\u2014)\s*\d[\d \u00a0]*)?\s*(?:клик|переход|заяв)", re.I)
 NOMER_VNUTRI = re.compile(r"\b(?:ПК|П|Р|О)-\d+\b|\bD\+\d+\b|\bz\s*=|(?:шаг\w*|дальше)\s+\d{1,2}\.\d\b", re.I)
 STROK_KOROTKO = 7        # пять строк ответа, строка периода и ссылка
+DLINA_KOROTKO = 1500     # длиннее человек не дочитывает: подробности лежат в отчёте
 RASSHIRENIYA = (".tsv", ".csv", ".json", ".md", ".txt")
 MAKS_FAYL = 20 * 1024 * 1024
 
@@ -231,6 +232,9 @@ def tablicy(stroki):
             continue
         i += 1
     return rez
+
+
+NET_V_VYGRUZKAH = "не найдено в выгрузках"
 
 
 def proverit(tekst, put="otchet.md", dannye=None, manifest=None, struktura=True):
@@ -359,7 +363,7 @@ def proverit(tekst, put="otchet.md", dannye=None, manifest=None, struktura=True)
                 if x is None or x < 10:
                     continue
                 if not (varianty(x) & dannye):
-                    nah.append(_n(FLAG, "«%s» не найдено в выгрузках: откуда цифра (сумма, расчёт, память)?" % chto.strip(),
+                    nah.append(_n(FLAG, "«%s» %s: откуда цифра (сумма, расчёт, память)?" % (chto.strip(), NET_V_VYGRUZKAH),
                                   "О-02", i, s))
 
     # Таблицы.
@@ -454,7 +458,18 @@ def proverit_korotko(tekst):
     polnyh = [s for s in stroki if s.strip()]
     if len(polnyh) > STROK_KOROTKO:
         nah.append(_n(FLAG, "строк %d, а в ответе до пяти и строка периода" % len(polnyh), "О-32", 1, ""))
+    dlina = len(re.sub(r"\]\([^)\s]*\)", "]", " ".join(polnyh)))   # адреса ссылок человек не читает
+    if dlina > DLINA_KOROTKO:
+        nah.append(_n(FLAG, "длина %d знаков при пределе %d: оставить главное, остальное в отчёт" % (dlina, DLINA_KOROTKO), "О-32", 1, ""))
     return nah
+
+
+def sverit_s_vygruzkami(tekst, puti):
+    """--dannye у короткого ответа и отчёта клинике -> флаги о переходах, показах и заявках, которых в выгрузках нет."""
+    dannye, faylov = chisla_dannyh(puti)
+    if not faylov:
+        return [_n(FLAG, "по этому пути выгрузок нет: числа не сверены", "О-02", 1, " ".join(str(p) for p in puti))]
+    return [n for n in proverit(tekst, dannye=dannye, struktura=False) if NET_V_VYGRUZKAH in n["pravilo"]]
 
 
 def pechat_nahodok(nah):
@@ -485,7 +500,8 @@ def main(argv=None):
     ap = argparse.ArgumentParser(description="Линтер отчёта разбора: источник и период цифр, шум, обещания.")
     ap.add_argument("otchet", help="seo/razbory/ГГГГ-ММ-ДД/otchet.md")
     ap.add_argument("--dannye", nargs="+", help="папки или файлы выгрузок для сверки чисел "
-                    "(по умолчанию seo/dannye/ГГГГ-ММ месяца отчёта и прошлого, seo/zamery и папка разбора)")
+                    "(по умолчанию seo/dannye/ГГГГ-ММ месяца отчёта и прошлого, seo/zamery и папка разбора; "
+                    "с --korotko и --klinike сверяем, только если ключ указан)")
     ap.add_argument("--bez-sverki", action="store_true", help="не сверять числа с выгрузками")
     ap.add_argument("--manifest", nargs="+", help="manifest.json выгрузок (по умолчанию все в seo/dannye/ГГГГ-ММ месяца отчёта)")
     ap.add_argument("--bez-struktury", action="store_true", help="не проверять разделы (для записки и других текстов)")
@@ -496,7 +512,7 @@ def main(argv=None):
     put = Path(a.otchet)
     tekst = put.read_text(encoding="utf-8")
     if a.korotko:
-        nah = proverit_korotko(tekst)
+        nah = proverit_korotko(tekst) + (sverit_s_vygruzkami(tekst, a.dannye) if a.dannye else [])
         narusheniy = sum(1 for n in nah if n["uroven"] == NARUSHENIE)
         print("Ответ руководителю %s: нарушений %d, флагов %d." % (put, narusheniy, len(nah) - narusheniy))
         pechat_nahodok(nah)
@@ -504,7 +520,7 @@ def main(argv=None):
         print("\n" + vyvod)
         return 3 if narusheniy or kod else 0
     if a.klinike:
-        nah = proverit_klinike(tekst)
+        nah = proverit_klinike(tekst) + (sverit_s_vygruzkami(tekst, a.dannye) if a.dannye else [])
         narusheniy = sum(1 for n in nah if n["uroven"] == NARUSHENIE)
         print("Отчёт клинике %s: нарушений %d, флагов %d." % (put, narusheniy, len(nah) - narusheniy))
         pechat_nahodok(nah)

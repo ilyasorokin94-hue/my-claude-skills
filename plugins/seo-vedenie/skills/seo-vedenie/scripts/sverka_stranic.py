@@ -6,6 +6,10 @@ description, H1, canonical, запрет индексации (meta robots и X-
 robots.txt для Яндекса, YandexAdditional и Google, число слов. Только чтение,
 без зависимостей и без выполнения скриптов страницы.
 
+У каждого сайта один раз открываем выдуманный адрес. Верный ответ на него 404.
+Сайт ответил 200 и показал ту же страницу, что и по адресу из списка: такой
+страницы нет, хотя сервер говорит «200».
+
 Ещё по каждой странице: сколько разных внутренних адресов в ссылках, сколько
 раз в тексте встречается цена (число с ₽ или «руб»), сколько форм и какие
 подзаголовки (h2 и h3 без меню и подвала).
@@ -57,6 +61,8 @@ POLYA = [
     "itog_kod", "robots_txt_yandex", "robots_txt_yandexadditional", "robots_txt_google",
     "ssylok", "ceny", "formy", "podzagolovki",
 ]
+VYDUMANNYY = "/takoy-stranicy-tochno-net/"
+NET_STRANICY = "200, но страницы нет"  # итоговый код пустышки: ни сравнение, ни признак «код 200» её не примут
 ROBOTS_POLYA = {"Яндекс": "robots_txt_yandex", "YandexAdditional": "robots_txt_yandexadditional",
                 "Google": "robots_txt_google"}
 NEPOLNYY_OBHOD = 0.10  # больше 10% страниц без ответа (5xx, 403, 429, ошибка): обход неполный
@@ -419,6 +425,47 @@ def zamechaniya(s, itog_kod):
     return z
 
 
+def _lico(s):
+    """По чему узнать одинаковые страницы: title и H1, а без H1 ещё и число слов."""
+    return str(s.get("title") or ""), str(s.get("h1") or ""), "" if s.get("h1") else str(s.get("slov") or "")
+
+
+def _stranica(s):
+    """Открылась с ответом 200, и это страница, а не карта сайта или файл."""
+    return _kod(s) == "200" and s.get("h1_shtuk") not in ("", None)
+
+
+def otmetit_podlozhnye(stroki, timeout=20, proverit=proverit):
+    """Найти пустышки: адрес отвечает 200, а показывает то же, что и выдуманный адрес.
+
+    -> {сайт: что он ответил на выдуманный адрес}; сайт с верным ответом 404 сюда не попадает.
+    Сайт-оболочка, где и у главной то же лицо, страниц не теряет: без скриптов их не различить.
+    """
+    otvety, po_saytam = {}, {}
+    for s in stroki:
+        if _stranica(s):
+            po_saytam.setdefault(origin(s["itog_url"] or s["url"]), []).append(s)
+    for sayt, svoi in po_saytam.items():
+        proba = proverit(sayt + VYDUMANNYY, timeout)
+        if not _stranica(proba):
+            continue
+        if proba["redirektov"]:
+            otvety[sayt] = "переносит на %s" % proba["itog_url"]
+            continue
+        otvety[sayt] = "отвечает 200 «%s»" % (proba["h1"] or proba["title"] or "без заголовка")[:60]
+        pustye = [s for s in svoi if _lico(s) == _lico(proba)]
+        if not pustye or _lico(proverit(sayt + "/", timeout)) == _lico(proba):
+            continue
+        for s in pustye:
+            s["itog_kod"], s["zamechaniya"] = NET_STRANICY, "страницы нет, а сервер ответил 200"
+    return otvety
+
+
+def tekst_podlozhnyh(otvety):
+    """Строки для сводки: что не так с ответом на адрес, которого нет."""
+    return ["Адрес, которого нет: %s %s. Верный ответ 404, это правка проекту." % x for x in sorted(otvety.items())]
+
+
 def adresa_iz_sitemap(url, timeout=20, glubina=0, predel=5000):
     """Адреса из sitemap.xml, в том числе из индекса sitemap."""
     kod, zagolovki, telo = zaprosit(normalizovat(url), timeout)
@@ -639,6 +686,7 @@ def main(argv=None):
         if i:
             time.sleep(a.delay)
         stroki.append(proverit(url, a.timeout, robots_kesh=robots_kesh))
+    otvety = otmetit_podlozhnye(stroki, a.timeout)
 
     if a.out:
         vyhod = Path(a.out)
@@ -657,7 +705,7 @@ def main(argv=None):
 
     s_zamechaniyami = [s for s in stroki if s["zamechaniya"]]
     print("Страниц: %d. С ответом 200: %d. С замечаниями: %d." % (
-        len(stroki), sum(1 for s in stroki if str(s["kod"]) == "200" and not s["redirektov"]), len(s_zamechaniyami)))
+        len(stroki), sum(1 for s in stroki if _kod(s) == "200" and not s["redirektov"]), len(s_zamechaniyami)))
     if len(stroki) <= 8:
         for s in stroki:
             print("\n%s\n  код %s%s\n  title (%s): %s\n  description (%s): %s\n  H1 (%s шт.): %s\n  canonical: %s\n  директивы роботам: %s\n  robots.txt: %s\n  замечания: %s" % (
@@ -675,6 +723,8 @@ def main(argv=None):
         if r["status"] != "ok":
             print("robots.txt %s: %s" % (sayt, "нет (ответ %s), ограничений нет" % r["kod"] if r["status"] == "net"
                                           else "не прочитан (ответ %s): что видит робот, неизвестно" % r["kod"]))
+    for s in tekst_podlozhnyh(otvety):
+        print(s)
     dolya, nepolnyy = obhod_nepolnyy(stroki)
     if nepolnyy:
         print("Обход неполный: %.0f%% страниц без ответа (5xx, 403, 429, ошибка). Выводы по сайту черновые." % (100 * dolya))
