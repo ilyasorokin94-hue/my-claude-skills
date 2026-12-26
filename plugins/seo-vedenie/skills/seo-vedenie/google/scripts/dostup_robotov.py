@@ -40,7 +40,7 @@ import time
 from collections import Counter
 from datetime import date
 from pathlib import Path
-from urllib.parse import urljoin, urlsplit
+from urllib.parse import urlsplit
 from xml.etree import ElementTree
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -196,11 +196,11 @@ def proverit_resursy(url, s, robots, itog):
     if robots["razbor"] is None:
         itog.stroka(url, "стили и скрипты", NEIZV, "нет разобранного robots.txt", "Googlebot", rb.POISK)
         return
-    osnova = urljoin(url, s["bazovyy"]) if s["bazovyy"] else url
+    osnova = s["bazovyy"] and zg.adres(url, s["bazovyy"]) or url
     svoi, chuzhih, zakryto = 0, 0, []
     for a in dict.fromkeys(s["stili"] + s["skripty"]):
-        polnyy = zg.normalizovat(urljoin(osnova, a)) if not a.startswith("data:") else ""
-        if not polnyy.startswith("http"):
+        polnyy = zg.adres(osnova, a)
+        if not polnyy:
             continue
         if zg.hozyain(polnyy) != zg.hozyain(url):
             chuzhih += 1
@@ -297,13 +297,13 @@ def _imya_tega(el):
 def prochitat_karty(koren, robots, otkryt):
     """Сайт -> {"adresa": {адрес: lastmod}, "karty": [(адрес, что вышло)], "iz_robots": [адреса карт из robots.txt]}.
 
-    Карта из robots.txt пуста или не открылась: пробуем свою /sitemap.xml, она часто лежит рядом с неверной строкой."""
+    Карта из robots.txt пуста, не открылась или вся про другой сайт: пробуем свою /sitemap.xml, она часто лежит рядом."""
     svoya = koren + "/sitemap.xml"
-    iz_robots = [urljoin(koren + "/", a) for a in (robots["razbor"] or {}).get("sitemap", ())]
+    iz_robots = [zg.adres(koren + "/", a) or a for a in (robots["razbor"] or {}).get("sitemap", ())]
     ochered = list(iz_robots) or [svoya]
     adresa, karty, videli = {}, [], set()
     while len(karty) < KART_NE_BOLSHE:
-        if not ochered and not adresa and svoya not in videli:
+        if not ochered and svoya not in videli and len(chuzhie_v_karte(koren, adresa)) == len(adresa):
             ochered = [svoya]
         if not ochered:
             break
@@ -326,17 +326,27 @@ def prochitat_karty(koren, robots, otkryt):
             if not polya.get("loc"):
                 continue
             shtuk += 1
+            polnyy = zg.adres(koren + "/", polya["loc"])
             if _imya_tega(koren_xml) == "sitemapindex":
-                ochered.append(polya["loc"])
+                ochered.append(polnyy or polya["loc"])
             else:
-                adresa[polya["loc"]] = polya.get("lastmod", "")
+                adresa[polnyy or polya["loc"]] = polya.get("lastmod", "")
         karty.append((a, "%d %s" % (shtuk, sklonenie(shtuk, "адрес", "адреса", "адресов"))))
     return {"adresa": adresa, "karty": karty, "iz_robots": iz_robots, "ostalos": len(ochered)}
 
 
+def chuzhie_v_karte(koren, adresa):
+    """Адреса карты, которые ведут на другой сайт или записаны с ошибкой: поисковик в карте этого сайта их не примет."""
+    return [a for a in adresa if zg.hozyain(zg.adres(koren + "/", a)) != zg.hozyain(koren)]
+
+
 def klyuch(url):
-    """Адрес для сравнения: без схемы, www и завершающего слеша."""
-    ch = urlsplit(zg.normalizovat(url))
+    """Адрес для сравнения: без схемы, www и завершающего слеша. Адрес с ошибкой остаётся как есть."""
+    try:
+        url = zg.normalizovat(url)
+    except ValueError:
+        return url
+    ch = urlsplit(url)
     return zg.hozyain(url) + (ch.path.rstrip("/") or "/") + ("?" + ch.query if ch.query else "")
 
 
@@ -356,8 +366,13 @@ def proverit_kartu(koren, karta, adresa, segodnya, itog):
         itog.pomeha(ZHELTOE, "карта из robots.txt не открывается: %s" % "; ".join("%s, %s" % k for k in v_robots)[:200],
                     "вписать рабочую: %s" % otkrytye[0][0])
     for a, chto in bitye:
-        if (a, chto) not in v_robots:
+        if (a, chto) not in v_robots and a != koren + "/sitemap.xml":     # свою карту мы только попробовали открыть
             itog.pomeha(SVEDENIE, "часть карты сайта %s: %s" % (a, chto), "убрать её из общей карты или починить")
+    chuzhie = chuzhie_v_karte(koren, karta["adresa"])
+    if chuzhie:
+        itog.stroka(koren, "карта сайта", NET, "адреса не этого сайта: %d, первый %s" % (len(chuzhie), chuzhie[0]))
+        itog.pomeha(ZHELTOE, "в карте сайта адреса не этого сайта: %d, первый %s" % (len(chuzhie), chuzhie[0]),
+                    "собрать карту из своих страниц и вписать её в robots.txt")
     est = {klyuch(a) for a in karta["adresa"]}
     for a in adresa:
         vnutri = klyuch(a) in est
@@ -422,7 +437,7 @@ def proverit_zaprety(url, o, s, itog):
     itog.stroka(url, "запреты на странице", NET if z["noindex"] or z["nosnippet"] else DA, spisok, "Googlebot", rb.POISK)
     itog.stroka(url, "запреты на странице", NET if ya["noindex"] else DA,
                 ", ".join(dict.fromkeys(ya["vse"])) or "запретов нет", "YandexBot", rb.POISK)
-    kanon = list(dict.fromkeys(zg.normalizovat(urljoin(url, c)) for c in s["canonical"]))
+    kanon = list(dict.fromkeys(zg.adres(url, c) or c for c in s["canonical"]))
     if not kanon:
         itog.stroka(url, "canonical", NEIZV, "не указан")
     elif len(kanon) > 1:

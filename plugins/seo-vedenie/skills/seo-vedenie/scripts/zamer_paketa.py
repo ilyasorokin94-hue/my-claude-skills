@@ -18,6 +18,11 @@
   контрольных), не измеримо (событие в окне, значимое плацебо), нет данных
   (ряд не покрывает окно или в нём пропущены дни между двумя выгрузками:
   неизвестно, а не ноль);
+- в окно попали новогодние (31.12–08.01) или майские (01.05–09.05) праздники
+  либо обновление поисковика из sobytiya.csv: «рано судить», итог даёт
+  следующий срок пакета (для декабря и января это февраль). На последнем
+  сроке праздники только замечание: их прошли и пакет, и контроль. Падение
+  сильнее контроля показываем сразу;
 - условие отката по умолчанию (T5-10): цифра пакета на треть ниже «до» при
   |z| ≥ 2. Своё условие из журнала печатается рядом для человека.
 
@@ -55,8 +60,11 @@ from lib import zamer  # noqa: E402
 from lib import zhurnal  # noqa: E402
 
 SLOVA = {"rost": "рост", "padenie": "падение", "shum": "шум (не отличить от шума)", "malo_dannyh": "мало данных",
-         "ne_izmerimo": "не измеримо", "net_dannyh": "нет данных", "zhdem_robota": "ждём робота", "rano": "рано"}
-ITOGOVYE = ("rost", "padenie", "shum", "malo_dannyh", "ne_izmerimo")  # такие пишутся в журнал
+         "ne_izmerimo": "не измеримо", "net_dannyh": "нет данных", "zhdem_robota": "ждём робота", "rano": "рано",
+         "rano_sudit": "рано судить"}
+ITOGOVYE = ("rost", "padenie", "shum", "malo_dannyh", "ne_izmerimo", "rano_sudit")  # такие пишутся в журнал
+PRAZDNIKI = (("новогодние праздники", (12, 31), (1, 8)), ("майские праздники", (5, 1), (5, 9)))
+PROHODIT = re.compile(r"праздник|апдейт|обновлени", re.I)  # помеха кончается сама: ждём следующий срок
 OTKAT_DOLYA = 1 / 3
 DYRA_DNEY = 3  # столько дней подряд без единой строки: пропуск между выгрузками, а не ноль
 DOGRUZIT = {"Яндекс": "search_export.sh отдаёт прошлые даты", "Google": "gsc.py perf --dims date,page отдаёт прошлые даты"}
@@ -173,6 +181,20 @@ def sobytiya_v_okne(faily, pk, nachalo, konec, paket):
     return rez
 
 
+def prazdniki_v_okne(okno):
+    """Новогодние и майские праздники, задевшие окно «до» или «после».
+
+    Спрос в эти дни падает у разных услуг по-разному, контроль снимает это не до конца."""
+    rez = []
+    for god in range(okno["do"][0].year - 1, okno["posle"][1].year + 1):
+        for imya, s, po in PRAZDNIKI:
+            nachalo = date(god, *s)
+            konec = date(god + (po < s), *po)
+            if any(nachalo <= b and konec >= a for a, b in (okno["do"], okno["posle"])):
+                rez.append("%s %s–%s" % (imya, nachalo.strftime("%d.%m"), konec.strftime("%d.%m.%Y")))
+    return rez
+
+
 def pravlennyy_kontrol(paket, pk, okno):
     """Контрольные страницы, которые сами правили внутри окон -> {ключ: (номер правки, выложено)}.
 
@@ -254,8 +276,19 @@ def sudit(paket, pk, n, segodnya, dannye, sobytiya_faily):
     else:
         rez["zamechaniya"].append("плацебо: ряд начинается %s, позже окна %s" % (pokrytie[0], placebo["do"][0]))
     sob = sobytiya_v_okne(sobytiya_faily, pk, okno["do"][0], okno["posle"][1], paket["nomer"])
-    sud = zamer.sud_paketa(p, k, len(k_k), pl, sob)
+    prazdniki = prazdniki_v_okne(okno)
+    prohodit = prazdniki + [x for x in sob if PROHODIT.search(x)]
+    dalshe = [x for x in paket["dni"] if x > n]
+    meshaet = [x for x in sob if not PROHODIT.search(x) or (not dalshe and "праздник" not in x.lower())]
+    sud = zamer.sud_paketa(p, k, len(k_k), pl, meshaet)
     svoi = rez["zamechaniya"]
+    if prohodit and dalshe and sud["kod"] in ("rost", "shum"):
+        sud["prichina"] = "в окне %s; пока выходит «%s», судим на D+%d, %s" % (
+            "; ".join(prohodit), sud["vyvod"], min(dalshe), (nachalo + timedelta(days=min(dalshe))).isoformat())
+        sud.update(kod="rano_sudit", vyvod=SLOVA["rano_sudit"], itog_zhurnala=SLOVA["rano_sudit"])
+    elif prazdniki:
+        svoi.append("в окне %s: их прошли и пакет, и контрольные, но услуги проседают по-разному; "
+                    "вывод говорим с этой оговоркой" % "; ".join(prazdniki))
     rez.update(sud)
     rez["zamechaniya"] = svoi + list(sud.get("zamechaniya", []))
     rez["summy"] = {"paket": p, "kontrol": k}

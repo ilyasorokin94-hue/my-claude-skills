@@ -118,6 +118,13 @@ class Priznaki(unittest.TestCase):
         sp, _ = pr.razobrat("текст «Рассрочка»")
         self.assertIs(pr.proverit(sp, self.STRANICA)[0]["ok"], False)
 
+    def test_zaglushka_ne_vnesennaya_pravka(self):
+        """«Подождите» отвечает 200, и старого текста там нет: это не «внесено», а «не проверено»."""
+        sp, _ = pr.razobrat("нет «Акция до 1 декабря»; код 200")
+        for tekst in ("Подождите, проверяем ваш браузер", ""):
+            self.assertEqual([x["ok"] for x in pr.proverit(sp, dict(self.STRANICA, _tekst=tekst))], [None, True])
+        self.assertEqual([x["ok"] for x in pr.proverit(sp, dict(self.STRANICA, _tekst="слово " * 60))], [True, True])
+
     def test_neizvestno_ne_net(self):
         sp, _ = pr.razobrat("title «А»; текст «Б»; код 200")
         itogi = pr.proverit(sp, {"kod": 503, "itog_kod": 503})
@@ -921,6 +928,43 @@ class ZamerPaketa(Baza):
             g = json.loads(vyvod)["pakety"][0]["poiskoviki"]["Google"]
             self.assertEqual((g["kod"], g.get("vyshli_iz_kontrolya")), (kod, vyshli), vylozheno)
             self.assertEqual("из сравнения вышли" in " ".join(g["zamechaniya"]), bool(vyshli), vylozheno)
+
+    def test_prazdniki_v_okne(self):
+        """Правки декабря: на D+28 «рано судить» и срок закрыт, итог в феврале; падение не прячем."""
+        zh = ZHURNAL_PAKETA.replace("2026-10-01", "2026-12-11").replace("2026-10-0", "2026-12-1")
+        ryad = self.seo / "r.tsv"
+
+        def sud(posle, srok, segodnya, *dop, zhurnal=zh):
+            self.zhurnal(zhurnal)
+            ryad_po_dnyam(ryad, date(2026, 7, 1), date(2027, 3, 1),
+                          lambda d, u: posle if u in ("/p1/", "/p2/") and d >= date(2026, 12, 13) else 6)
+            kod, vyvod = tiho(zamer_paketa.main, ["--baza", str(self.koren), "--google", str(ryad), "--srok", srok,
+                                                  "--segodnya", segodnya, "--json", "--paket", "ПК-1"] + list(dop))
+            return json.loads(vyvod)["pakety"][0]["poiskoviki"]["Google"]
+        g = sud(14, "28", "2027-01-20", "--zapisat")
+        self.assertEqual((g["kod"], g["itog_zhurnala"]), ("rano_sudit", "рано судить"))
+        self.assertIn("новогодние праздники 31.12–08.01.2027; пока выходит «рост», судим на D+56, 2027-02-07", g["prichina"])
+        d28 = sroki_zamerov.razobrat_vse(self.prochitat())[1]["ПК-1"]["polya"]["D+28"]
+        self.assertIn(": рано судить, файл zamery/PK-1_D28.json", d28)
+        s = sroki_zamerov.sostoyanie(sroki_zamerov.razobrat(self.prochitat())[0], date(2027, 1, 20))
+        self.assertEqual((s["zamery"][28]["Google"], s["zakryta"]), ("снят", False))
+        self.assertEqual(sud(2, "28", "2027-01-20")["kod"], "padenie")
+        g = sud(14, "56", "2027-02-20")
+        self.assertEqual(g["kod"], "rost")
+        self.assertTrue(any("праздники" in z for z in g["zamechaniya"]), g["zamechaniya"])
+        self.assertEqual(sud(14, "28", "2027-01-20", zhurnal=zh.replace("срок: контент", "срок: метаданные"))["kod"], "rost")
+
+    def test_obnovlenie_poiskovika_i_sboy_v_okne(self):
+        ryad, sob = self.seo / "r.tsv", self.seo / "sobytiya.csv"
+        ryad_po_dnyam(ryad, date(2026, 5, 1), date(2027, 1, 1),
+                      lambda d, u: 12 if u in ("/p1/", "/p2/") and d >= date(2026, 10, 3) else 5)
+        for tip, srok, kod in (("апдейт", "28", "rano_sudit"), ("апдейт", "56", "ne_izmerimo"), ("сбой", "28", "ne_izmerimo")):
+            self.zhurnal(ZHURNAL_PAKETA)
+            sob.write_text("data_s,data_po,poiskovik,tip,kommentariy\n2026-10-10,2026-10-12,Google,%s,проба\n" % tip,
+                           encoding="utf-8")
+            _, vyvod = tiho(zamer_paketa.main, ["--baza", str(self.koren), "--google", str(ryad), "--srok", srok, "--segodnya",
+                                                "2026-12-20", "--json", "--paket", "ПК-1", "--sobytiya", str(sob)])
+            self.assertEqual(json.loads(vyvod)["pakety"][0]["poiskoviki"]["Google"]["kod"], kod, (tip, srok))
 
     def test_rano(self):
         self.zhurnal(ZHURNAL_PAKETA)

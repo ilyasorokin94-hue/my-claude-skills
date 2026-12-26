@@ -224,6 +224,46 @@ class Obhod(unittest.TestCase):
         self.assertIn("в карте сайта 4", tekst)
         self.assertEqual([], razdel(pusk(s)[1], "Карта сайта"))
 
+    def test_neobychnye_ssylki_obhod_ne_ronyayut(self):
+        ssylki = "".join('<a href="%s">связь</a>' % a for a in (
+            "skype:klinika?call", "sms:+79000000000", "callto:+79000000000", "Tel:+79000000000", "max:klinika", "geo:55.7,37.6",
+            "http://tel:+79000000000", "http://[adres]/", "  /ceny/  ", "viber://chat?number=%2B79000000000"))
+        s = sayt(s={"/koronki/": stranica("Коронки на зубы в Энске", "Коронки", "<p>Цена 30 000 ₽.</p><p>%s</p>%s" % (
+            VODA["koronka"], ssylki))})
+        kod, tekst = pusk(s)
+        self.assertEqual(0, kod, tekst)
+        self.assertIn("из них страниц 4", tekst)
+
+    def test_chuzhie_stranicy_ne_vydayutsya_za_svoi(self):
+        chuzhoy = "https://drugaya.example"
+        s = sayt()
+        dom = s(K + "/")
+        glavnaya = dom.telo.decode("utf-8").replace("<main>", '<main><a href="/zapis/">Запись</a>').encode("utf-8")
+
+        def otkryt(url, ua="", **_):
+            if url == K + "/robots.txt":
+                return dom._replace(url=url, telo=("User-agent: *\nAllow: /\nSitemap: %s/karta.xml" % chuzhoy).encode("utf-8"))
+            if url == chuzhoy + "/karta.xml":
+                return dom._replace(url=url, telo=("<urlset><url><loc>%s/implant/</loc></url></urlset>" % chuzhoy).encode("utf-8"))
+            if url.startswith(chuzhoy) or url == K + "/zapis/":
+                return dom._replace(url=chuzhoy + "/implant/", put=[(301, chuzhoy + "/implant/")] if url.startswith(K) else [],
+                                    telo=stranica("Имплантация", "Имплантация", "<p>Имплант 77 000 ₽</p>").encode("utf-8"))
+            return dom._replace(url=url, telo=glavnaya) if url == K + "/" else s(url, ua)
+        with tempfile.TemporaryDirectory() as t:
+            f = Path(t) / "spisok.txt"
+            f.write_text(chuzhoy + "/implant/\n" + K + "/ceny/\n", encoding="utf-8")
+            tekst = pusk(otkryt, "--spisok", str(f))[1]
+        self.assertNotIn("77 000", tekst)
+        self.assertIn("адреса не этого сайта: 1, первый %s/implant/" % chuzhoy, " ".join(razdel(tekst, "Карта сайта")))
+        self.assertIn("В списке адреса не этого сайта, их не смотрел: 1", tekst)
+        self.assertEqual(["- /zapis/: на %s/implant/" % chuzhoy], razdel(tekst, "Адрес сайта переносит на другой сайт"))
+        self.assertEqual([], razdel(tekst, "Нет в карте сайта"), "своя карта лежит рядом и прочитана")
+
+    def test_chislo_ceny(self):
+        for t, n in (("29 900.00 ₽", 29900), ("29,9 тыс. ₽", 29900), ("29.900 ₽", 29900), ("25 тыс. руб", 25000),
+                     ("1 290 000 ₽", 1290000), ("29900,50 руб.", 29900), ("3 29 900 ₽", 29900)):
+            self.assertEqual(n, o._chislo(t), t)
+
     def test_gromkie_slova_i_garantiya(self):
         telo = "<p>Лечим без боли. Гарантия на работу 24 месяца.</p><p>%s</p>" % VODA["implant"]
         s = sayt(s={"/implantaciya/": stranica("Имплантация зубов в Энске", "Имплантация зубов", telo),

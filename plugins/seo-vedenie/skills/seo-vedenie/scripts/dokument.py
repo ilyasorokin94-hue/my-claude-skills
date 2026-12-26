@@ -149,13 +149,20 @@ def iz_docx(put):
 CHISLO = rb"[-+]?\d*\.?\d+"
 STROKA = rb"\((?:\\.|[^\\()])*\)|<[0-9A-Fa-f\s]*>"
 KOMANDA = re.compile(
-    rb"/([^\s/<>\[\]()]+)\s+" + CHISLO + rb"\s+Tf"
+    rb"/([^\s/<>\[\]()]+)\s+(" + CHISLO + rb")\s+Tf"
     rb"|\[((?:" + STROKA + rb"|[^\[\]()<>])*)\]\s*TJ"
     rb"|(" + STROKA + rb")\s*(?:Tj|'|\")"
-    rb"|" + CHISLO + rb"\s+(" + CHISLO + rb")\s+T[dD]\b"
-    rb"|(?:" + CHISLO + rb"\s+){5}(" + CHISLO + rb")\s+Tm\b"
+    rb"|(" + CHISLO + rb")\s+(" + CHISLO + rb")\s+T[dD]\b"
+    rb"|(" + CHISLO + rb")\s+(?:" + CHISLO + rb"\s+){3}(" + CHISLO + rb")\s+(" + CHISLO + rb")\s+Tm\b"
     rb"|(T\*)|(BT)\b"
     rb"|/([^\s/<>\[\]()]+)\s+Do\b", re.S)
+# Только то, где бывает текст: в отчётах с графиками линии занимают девять десятых страницы.
+TEKST_ILI_VSTAVKA = re.compile(rb"\bBT\b.*?\bET\b|/[^\s/<>\[\]()]+\s+(?:" + CHISLO + rb"\s+Tf|Do)\b", re.S)
+
+
+def _prosvet(em):
+    """Пустое место между кусками одной строки, в размерах буквы: далеко (другая ячейка), пробел или то же слово."""
+    return "\x1f" if em > 0.9 or em < -1 else " " if em > 0.2 else ""
 
 
 class _Pdf:
@@ -170,7 +177,7 @@ class _Pdf:
         for b in list(self.obekty.values()):
             if b"/ObjStm" in b:
                 self._potok_obektov(b)
-        self.bukvy = {}
+        self.bukvy, self.shiriny = {}, {}
         for n, b in self.obekty.items():
             m = re.search(rb"/ToUnicode\s+(\d+)\s+\d+\s+R", b)
             tablica = self._potok(self.obekty.get(int(m.group(1)), b"")) if m else None
@@ -235,14 +242,48 @@ class _Pdf:
                 shrifty[imya] = int(n)
         return shrifty, r
 
-    def _slova(self, kusok, shrift):
+    @staticmethod
+    def _bayty(kusok):
         if kusok[:1] == b"<":
             h = re.sub(rb"\s", b"", kusok[1:-1]).decode()
-            b = bytes.fromhex(h + "0" * (len(h) % 2))
-        else:
-            zamena = {b"n": b"\n", b"r": b"\r", b"t": b"\t", b"b": b"", b"f": b""}
-            b = re.sub(rb"\\([0-7]{1,3}|.)", lambda m: bytes([int(m.group(1), 8) & 255])
-                       if m.group(1).isdigit() else zamena.get(m.group(1), m.group(1)), kusok[1:-1], flags=re.S)
+            return bytes.fromhex(h + "0" * (len(h) % 2))
+        zamena = {b"n": b"\n", b"r": b"\r", b"t": b"\t", b"b": b"", b"f": b""}
+        return re.sub(rb"\\([0-7]{1,3}|.)", lambda m: bytes([int(m.group(1), 8) & 255])
+                      if m.group(1).isdigit() else zamena.get(m.group(1), m.group(1)), kusok[1:-1], flags=re.S)
+
+    def _ssylka(self, b, klyuch):
+        """Значение ключа: массив на месте или в другом объекте."""
+        m = re.search(klyuch + rb"\s*(\[(?:[^\[\]]|\[[^\[\]]*\])*\]|(\d+)\s+\d+\s+R)", b)
+        return b"" if not m else self.obekty.get(int(m.group(2)), b"").strip() if m.group(2) else m.group(1)
+
+    def _shiriny_bukv(self, n):
+        """Шрифт -> ({код буквы: ширина в тысячных долях размера}, ширина остальных)."""
+        b, vyhod = self.obekty.get(n, b""), {}
+        potomok = re.search(rb"(\d+)\s+\d+\s+R", self._ssylka(b, rb"/DescendantFonts"))
+        if not potomok:
+            nachalo = re.search(rb"/FirstChar\s+(\d+)", b)
+            for i, sh in enumerate(re.findall(CHISLO, self._ssylka(b, rb"/Widths"))):
+                vyhod[(int(nachalo.group(1)) if nachalo else 0) + i] = float(sh)
+            return vyhod, 500.0
+        b = self.obekty.get(int(potomok.group(1)), b"")
+        for a, spisok, do, sh in re.findall(rb"(\d+)\s*(?:\[([^\[\]]*)\]|\s(\d+)\s+(" + CHISLO + rb"))",
+                                            self._ssylka(b, rb"/W")[1:-1]):
+            if do:
+                vyhod.update(dict.fromkeys(range(int(a), min(int(do), 65535) + 1), float(sh)))
+            else:
+                vyhod.update((int(a) + i, float(x)) for i, x in enumerate(re.findall(CHISLO, spisok)))
+        prochie = re.search(rb"/DW\s+(" + CHISLO + rb")", b)
+        return vyhod, float(prochie.group(1)) if prochie else 1000.0
+
+    def _dlina(self, b, shrift):
+        if shrift not in self.shiriny:
+            self.shiriny[shrift] = self._shiriny_bukv(shrift)
+        shiriny, prochie = self.shiriny[shrift]
+        po_dva = self.bukvy.get(shrift, (None, False))[1]
+        kody = (int.from_bytes(b[i:i + 2], "big") for i in range(0, len(b), 2)) if po_dva else b
+        return sum(shiriny.get(k, prochie) for k in kody) / 1000
+
+    def _slova(self, b, shrift):
         if shrift not in self.bukvy:
             return b.decode("cp1251", "replace")
         tablica, po_dva = self.bukvy[shrift]
@@ -251,29 +292,39 @@ class _Pdf:
         return "".join(tablica.get(c, "") for c in b)
 
     def _idti(self, s, shrifty, resursy, vyhod, glubina=0):
-        shrift, y, pokazan = None, 0.0, None
-        for m in KOMANDA.finditer(s):
-            imya, massiv, odna, sdvig, vysota, novaya, nachalo, vstavka = m.groups()
+        shrift, kegl, mashtab = None, 1.0, 1.0
+        x = nachalo_stroki = y = 0.0            # где пишем сейчас
+        konec, pokazan = 0.0, None              # где кончился прошлый кусок и на какой высоте
+        for m in (m for blok in TEKST_ILI_VSTAVKA.finditer(s) for m in KOMANDA.finditer(blok.group())):
+            imya, razmer, massiv, odna, dx, dy, a, e, f, novaya, nachalo, vstavka = m.groups()
             if imya:
-                shrift = shrifty.get(imya)
+                shrift, kegl = shrifty.get(imya), abs(float(razmer)) or 1.0
             elif massiv is not None or odna is not None:
-                tekst = ""
-                for x in re.findall(STROKA + rb"|" + CHISLO, massiv if massiv is not None else odna):
-                    if x[:1] in b"(<":
-                        tekst += self._slova(x, shrift)
-                    elif float(x) < -200:
-                        tekst += " "
+                tekst, em, otkuda = "", kegl * mashtab, x
+                for k in re.findall(STROKA + rb"|" + CHISLO, massiv if massiv is not None else odna):
+                    if k[:1] in b"(<":
+                        b = self._bayty(k)
+                        tekst += self._slova(b, shrift)
+                        x += self._dlina(b, shrift) * em
+                    else:
+                        tekst += _prosvet(-float(k) / 1000)
+                        x -= float(k) / 1000 * em
                 if tekst:
-                    vyhod.append(("\n" if pokazan is None or abs(y - pokazan) > 1 else "", tekst))
-                    pokazan = y
-            elif sdvig is not None:
-                y += float(sdvig)
-            elif vysota is not None:
-                y = float(vysota)
+                    novaya_stroka = pokazan is None or abs(y - pokazan) > 1
+                    vyhod.append(("\n" if novaya_stroka else _prosvet((otkuda - konec) / em), tekst))
+                    konec, pokazan = x, y
+            elif dx is not None:
+                x = nachalo_stroki = nachalo_stroki + float(dx) * mashtab
+                y += float(dy)
+            elif a is not None:
+                mashtab = abs(float(a)) or 1.0
+                x, y = float(e), float(f)
+                nachalo_stroki = x
             elif novaya:
-                pokazan = None
+                pokazan, x = None, nachalo_stroki
             elif nachalo:
-                y = 0.0
+                x = nachalo_stroki = y = 0.0
+                mashtab = 1.0
             elif vstavka and glubina < 4:
                 r = re.search(rb"/" + re.escape(vstavka) + rb"\s+(\d+)\s+\d+\s+R", resursy)
                 b = self.obekty.get(int(r.group(1)), b"") if r else b""
@@ -296,6 +347,8 @@ class _Pdf:
             tekst = "".join(a + t for a, t in kuski)
             if len(re.findall(r"\w", tekst)) > 200 and tekst.count(" ") < len(tekst) * 0.05:
                 tekst = "".join((a or " ") + t for a, t in kuski)     # пробелов в файле нет
+            # «1», «3», «29 900» в соседних ячейках: между числами черта, иначе выйдет цена 1 329 900
+            tekst = re.sub(r"(?<=\d) ?\x1f\s*(?=\d)", " | ", tekst).replace("\x1f", " ")
             yield nomer, szhat(tekst)
 
     def _po_poryadku(self):
@@ -481,6 +534,10 @@ def main(argv=None):
         iskomoe = _bez_probelov(a.razdel)[0]
         podoshli = [r for r, _ in vse if r and (_bez_probelov(r)[0] == iskomoe if iskomoe.startswith("стр.")
                                                 else iskomoe in _bez_probelov(r)[0])]
+        if not podoshli and not iskomoe.startswith("стр."):
+            # «для пациента» и «для пациентов»: ищем по словам без окончаний
+            osnovy = [w[:-2] if len(w) > 5 else w for w in re.findall(r"\w+", a.razdel.lower().replace("ё", "е"))]
+            podoshli = [r for r, _ in vse if r and osnovy and all(o in _bez_probelov(r)[0] for o in osnovy)]
         if not podoshli:
             print("Раздела со словом «%s» нет. Оглавление печатает команда без ключей." % a.razdel)
             return 1

@@ -322,6 +322,16 @@ class Karta(unittest.TestCase):
         _, tekst, _ = pusk(Sayt(kart="<html>не карта"))
         self.assertIn("карта сайта не открывается", tekst)
 
+    def test_karta_s_chuzhimi_adresami_i_bitye_ssylki(self):
+        s = Sayt(robots="User-agent: *\nAllow: /\nSitemap: https://drugaya.example/karta.xml\n",
+                 stranica=otvet(200, STRANICA % ('<link rel="canonical" href="http://[adres]/"><script src="http://tel:+7/x.js"></script>',
+                                                 TEKST)))
+        s.otvety["https://drugaya.example/karta.xml"] = otvet(200, karta(["https://drugaya.example/u/", "http://[adres]/"]))
+        _, tekst, tabl = pusk(s)
+        self.assertIn("в карте сайта адреса не этого сайта: 2, первый https://drugaya.example/u/", tekst)
+        self.assertEqual(nayti(tabl, "страница в карте сайта")["itog"], d.DA, "своя карта прочитана следом")
+        self.assertEqual(nayti(tabl, "canonical")["itog"], d.NET)
+
     def test_v_robots_chuzhaya_karta_a_svoya_est(self):
         _, tekst, tabl = pusk(Sayt(robots="User-agent: *\nAllow: /\nSitemap: https://dev.example/sitemap.xml\n"))
         self.assertIn("карта из robots.txt не открывается: https://dev.example/sitemap.xml", tekst)

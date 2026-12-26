@@ -40,6 +40,15 @@ def normalizovat(url):
     return urllib.parse.urlunsplit((ch.scheme.lower(), netloc, put, zapros, ""))
 
 
+def adres(osnova, ssylka):
+    """Ссылка со страницы -> полный адрес или "": не веб-адрес (skype:, sms:) либо записан с ошибкой («http://tel:+7…»)."""
+    try:
+        polnyy = urllib.parse.urljoin(osnova, (ssylka or "").strip())
+        return normalizovat(polnyy) if re.match(r"https?://", polnyy, re.I) else ""
+    except ValueError:
+        return ""
+
+
 def sayt(url):
     ch = urllib.parse.urlsplit(url)
     return "%s://%s" % (ch.scheme, ch.netloc)
@@ -91,8 +100,9 @@ def _odin(url, ua, timeout):
 
 def otkryt(url, ua=UA_BRAUZER, timeout=20, max_redirektov=5):
     """Адрес -> Otvet. Сетевая ошибка не исключение, а Otvet с kod=0."""
-    tek, put = normalizovat(url), []
+    tek, put = url, []
     try:
+        tek = normalizovat(url)
         while True:
             kod, zagolovki, telo = _odin(tek, ua, timeout)
             kuda = zagolovki.get("Location")

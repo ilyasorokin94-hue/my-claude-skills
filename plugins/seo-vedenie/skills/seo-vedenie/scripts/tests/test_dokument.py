@@ -26,25 +26,28 @@ def sdelat_docx(put, telo, shapka=""):
 
 
 def sdelat_pdf(put, stranicy):
-    """Страница это список строк, строка это список кусков: слово в PDF бывает разорвано."""
-    bukvy = sorted({c for s in stranicy for stroka in s for k in stroka for c in k})
+    """Страница это список строк, строка это список кусков: слово в PDF бывает разорвано. «\t» впереди: кусок в другой ячейке."""
+    bukvy = sorted({c for s in stranicy for stroka in s for k in stroka for c in k.lstrip("\t")})
     kod = {c: i + 1 for i, c in enumerate(bukvy)}
     tablica = "beginbfchar\n%s\nendbfchar" % "\n".join("<%04X> <%04X>" % (kod[c], ord(c)) for c in bukvy)
 
     def potok(t):
         s = zlib.compress(t.encode("latin1"))
         return b"<< /Filter /FlateDecode /Length %d >>\nstream\n" % len(s) + s + b"\nendstream"
-    n0 = 5
+    n0 = 6
     obekty = {1: b"<< /Type /Catalog /Pages 2 0 R >>",
               2: b"<< /Type /Pages /Kids [%s] >>" % b" ".join(b"%d 0 R" % (n0 + 2 * i) for i in range(len(stranicy))),
-              3: b"<< /Type /Font /Subtype /Type0 /ToUnicode 4 0 R >>", 4: potok(tablica)}
+              3: b"<< /Type /Font /Subtype /Type0 /DescendantFonts [5 0 R] /ToUnicode 4 0 R >>", 4: potok(tablica),
+              5: b"<< /Type /Font /DW 1000 /W [0 [500 500] 2 %d 500] >>" % (len(bukvy) + 1)}
     for i, s in enumerate(stranicy):
         t, y = "", 700
         for stroka in s:
             x = 50
             for k in stroka:
+                x += 60 if k[:1] == "\t" else 0
+                k = k.lstrip("\t")
                 t += "BT /F1 12 Tf 1 0 0 1 %d %d Tm <%s> Tj ET\n" % (x, y, "".join("%04X" % kod[c] for c in k))
-                x += 40
+                x += 6 * len(k)
             y -= 20
         obekty[n0 + 2 * i] = b"<< /Type /Page /Parent 2 0 R /Resources << /Font << /F1 3 0 R >> >> /Contents %d 0 R >>" % (n0 + 2 * i + 1)
         obekty[n0 + 2 * i + 1] = potok(t)
@@ -91,6 +94,8 @@ class Dokument(unittest.TestCase):
         self.assertEqual(kod, 0)
         self.assertIn("Осмотр дважды в год.", t)
         self.assertNotIn("болезни крови", t)
+        self.assertEqual(self.zapusk(f, "--razdel", "информация для пациентов")[0], 0)   # другое окончание
+        self.assertEqual(self.zapusk(f, "--razdel", "реабилитация пациентов")[0], 1)
 
     def test_slova_net(self):
         kod, t, _ = self.zapusk(self.docx(), "--slovo", "приживление")
@@ -108,6 +113,13 @@ class Dokument(unittest.TestCase):
         self.assertIn("Противопоказания к лечению", t)
         kod, t, _ = self.zapusk(f, "--razdel", "стр. 2")
         self.assertIn("Противопоказания", t)
+
+    def test_chisla_sosednih_yacheek_pdf_ne_skleivayutsya(self):
+        f = self.papka / "prays.pdf"
+        sdelat_pdf(f, [[["Имплант Osstem", "\t1", "\t3", "\t29 900"], ["Коронка", "\t35 000"]] + [["Приживление идёт три месяца. "]] * 9])
+        kod, t, _ = self.zapusk(f, "--slovo", "имплант")
+        self.assertEqual(kod, 0)
+        self.assertIn("Имплант Osstem 1 | 3 | 29 900 Коронка 35 000 Приживление идёт три месяца.", t)
 
     def test_pdf_iz_kartinok_i_zakrytyy(self):
         f = self.papka / "k.pdf"

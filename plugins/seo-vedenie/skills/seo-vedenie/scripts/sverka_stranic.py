@@ -215,13 +215,23 @@ def vnutrennie_ssylki(ssylki, url):
     for href in ssylki or ():
         if not href or href.startswith(("#", "mailto:", "tel:", "javascript:")):
             continue
-        polnyy = urllib.parse.urljoin(url, href)
-        ch = urllib.parse.urlsplit(polnyy)
+        try:
+            ch = urllib.parse.urlsplit(urllib.parse.urljoin(url, href))
+        except ValueError:                      # «http://[адрес]/»: ссылка записана с ошибкой
+            continue
         h = (ch.hostname or "").lower()
         h = h[4:] if h.startswith("www.") else h
         if ch.scheme in ("http", "https") and h == hozyain:
             rez.add(urllib.parse.urlunsplit((ch.scheme, ch.netloc, ch.path or "/", ch.query, "")))
     return sorted(rez)
+
+
+def adres(osnova, ssylka):
+    """Ссылка страницы -> полный адрес; записанную с ошибкой оставляем как есть."""
+    try:
+        return normalizovat(urllib.parse.urljoin(osnova, ssylka))
+    except ValueError:
+        return ssylka
 
 
 def normalizovat(url):
@@ -420,7 +430,7 @@ def zamechaniya(s, itog_kod):
         z.append("robots.txt не прочитан: что видит робот, неизвестно")
     if not s["canonical"]:
         z.append("нет canonical")
-    elif bez_slesha(normalizovat(urllib.parse.urljoin(s["itog_url"], s["canonical"]))) != bez_slesha(s["itog_url"]):
+    elif bez_slesha(adres(s["itog_url"], s["canonical"])) != bez_slesha(s["itog_url"]):
         z.append("canonical на другой адрес")
     return z
 
@@ -526,7 +536,7 @@ def _canonical(s):
     c = (s.get("canonical") or "").strip()
     if not c:
         return ""
-    return bez_slesha(normalizovat(urllib.parse.urljoin(s.get("itog_url") or s.get("url") or "", c)))
+    return bez_slesha(adres(s.get("itog_url") or s.get("url") or "", c))
 
 
 def propavshie_podzagolovki(st, s):

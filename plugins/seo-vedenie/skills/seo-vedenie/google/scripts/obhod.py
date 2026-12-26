@@ -27,7 +27,7 @@ import time
 from collections import defaultdict
 from datetime import date
 from pathlib import Path
-from urllib.parse import urljoin, urlsplit
+from urllib.parse import urlsplit
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
@@ -98,10 +98,8 @@ def imya(url):
 
 def vnutr(url, href, koren):
     """Ссылка страницы -> адрес своей страницы или ""."""
-    if not href or href.startswith(("#", "mailto:", "tel:", "javascript:", "whatsapp:", "tg:", "viber:")):
-        return ""
-    a = zg.normalizovat(urljoin(url, href).split("#")[0])
-    return a if zg.hozyain(a) == zg.hozyain(koren) and urlsplit(a).netloc == urlsplit(koren).netloc \
+    a = "" if not href or href.startswith("#") else zg.adres(url, href)
+    return a if a and zg.hozyain(a) == zg.hozyain(koren) and urlsplit(a).netloc == urlsplit(koren).netloc \
         and not FAYL.search(urlsplit(a).path) else ""
 
 
@@ -137,7 +135,9 @@ def proba_vydumannogo(koren, pervaya, otkryt):
 
 
 def oboyti(nachalo, spisok, otkryt, predel, pauza):
-    """[страница], сайт, сколько не открыто. Страница: url, kod, kuda, d (разбор), otkuda {карта, ссылка, список}, net."""
+    """[страница], сайт, сколько не открыто. Страница: url, kod, kuda, d (разбор), otkuda {карта, ссылка, список}, net.
+
+    Чужие страницы не читаем: их цены и телефоны встали бы в отчёт как цены клиники."""
     pervaya = otkryt(nachalo, zg.UA_BRAUZER)
     if not pervaya.kod:
         raise SystemExit("Сайт не открылся: %s" % pervaya.oshibka)
@@ -146,11 +146,15 @@ def oboyti(nachalo, spisok, otkryt, predel, pauza):
     vydumannyy, pustaya = proba_vydumannogo(koren, pervaya, otkryt)
     otkuda, ochered = defaultdict(set), [pervaya.url]
     otkuda[dr.klyuch(pervaya.url)].add("начало")
+    chuzhie = {"список": [], "карта": []}
     for metka, adresa in (("список", spisok), ("карта", karta["adresa"])):
         for a in adresa:
-            a = zg.normalizovat(urljoin(koren + "/", a))
-            otkuda[dr.klyuch(a)].add(metka)
-            ochered.append(a)
+            polnyy = zg.adres(koren + "/", a)
+            if zg.hozyain(polnyy) != zg.hozyain(koren):
+                chuzhie[metka].append(a)
+                continue
+            otkuda[dr.klyuch(polnyy)].add(metka)
+            ochered.append(polnyy)
     stranicy, vidno = [], set()
     while ochered and len(stranicy) < predel:
         a = ochered.pop(0)
@@ -163,7 +167,8 @@ def oboyti(nachalo, spisok, otkryt, predel, pauza):
             time.sleep(pauza)
         x = {"url": a, "k": k, "kod": o.kod, "kuda": o.url if o.put else "", "otkuda": otkuda[k], "d": None, "net": False}
         stranicy.append(x)
-        if o.kod != 200 or dr.klyuch(o.url) != k and dr.klyuch(o.url) in vidno:
+        x["chuzhoy"] = bool(o.put) and zg.hozyain(o.url) != zg.hozyain(koren)
+        if o.kod != 200 or x["chuzhoy"] or dr.klyuch(o.url) != k and dr.klyuch(o.url) in vidno:
             continue
         if o.put:
             vidno.add(dr.klyuch(o.url))
@@ -175,7 +180,7 @@ def oboyti(nachalo, spisok, otkryt, predel, pauza):
             otkuda[dr.klyuch(b)].add("ссылка")
             ochered.append(b)
     ne_doshli = len({dr.klyuch(a) for a in ochered} - vidno)
-    return stranicy, dict(karta, vydumannyy=vydumannyy), ne_doshli
+    return stranicy, dict(karta, vydumannyy=vydumannyy, chuzhie=chuzhie), ne_doshli
 
 
 def _prochitat(x, o, koren):
@@ -217,7 +222,7 @@ def proba_adresov(stranicy, fakty, otkryt, pauza):
             time.sleep(pauza if prob else 0)
             prob += 1
             o = otkryt(a, zg.UA_BRAUZER)
-            if o.kod != 200 or dr.klyuch(o.url) in vidno:
+            if o.kod != 200 or dr.klyuch(o.url) in vidno or zg.hozyain(o.url) != zg.hozyain(koren):
                 continue
             x = {"url": a, "k": dr.klyuch(a), "kod": 200, "kuda": o.url if o.put else "", "otkuda": {"проба адреса"},
                  "d": None, "net": False}
@@ -270,11 +275,13 @@ def nahodki(stranicy, sayt, fakty=None, list_faktov="", segodnya=None):
         "%s: %s" % (imya(x["url"]), "ссылка на " + ", ".join(sorted(vhod[x["k"]])[:3]) if vhod[x["k"]] else
                     "взят: " + ", ".join(sorted(x["otkuda"]))) for x in stranicy if x["net"]], True)
     raz("Карта сайта", _karta(sayt), True)
+    raz("Адрес сайта переносит на другой сайт", ["%s: на %s" % (imya(x["url"]), x["kuda"]) for x in stranicy
+                                                 if x.get("chuzhoy") and x["kod"] == 200])
     raz("Закрыто от поиска (noindex)", [imya(x["url"]) for x in zhivye if x["noindex"]], True)
     raz("Спрятанный текст или просьба к нейросети", ["%s: %s: «%s»" % (imya(x["url"]), chem, t[:140])
                                                      for x in zhivye for chem, t, _ in x["d"]["skrytoe"]], True)
     raz("Canonical ведёт на другую страницу", ["%s: %s" % (imya(x["url"]), c) for x in zhivye for c in x["d"]["canonical"][:1]
-        if dr.klyuch(urljoin(x["url"], c)) not in (x["k"], dr.klyuch(x["kuda"] or x["url"]))], True)
+        if dr.klyuch(zg.adres(x["url"], c) or c) not in (x["k"], dr.klyuch(x["kuda"] or x["url"]))], True)
     glavnaya = zhivye[0]["k"] if zhivye else ""
     raz("Страница есть, а ссылок на неё нет", ["%s (взята: %s)" % (imya(x["url"]), ", ".join(sorted(x["otkuda"])))
                                                for x in zhivye if x["k"] != glavnaya and not vhod[x["k"]]])
@@ -351,8 +358,13 @@ def _vokrug(s, m, zapas=30):
 
 
 def _karta(sayt):
-    """Карта, которую называет robots.txt, не читается: поисковик её не получит, даже если своя рядом."""
+    """Карта, которую называет robots.txt, не читается или ведёт на другой сайт: свои страницы поисковик из неё не получит."""
     bitye = ["%s: %s" % k for k in sayt["karty"] if not k[1][:1].isdigit()]
+    chuzhie = sayt["chuzhie"]["карта"]
+    if chuzhie:
+        bitye.append("в карте адреса не этого сайта: %d, первый %s; их не смотрел, в карте нужны свои страницы" % (
+            len(chuzhie), chuzhie[0]))
+        return bitye
     if not bitye:
         return []
     svoya = [a for a, chto in sayt["karty"] if chto[:1].isdigit()]
@@ -462,8 +474,12 @@ def _po_cenam(s):
 
 
 def _chislo(t):
-    n = int(re.sub(r"\D", "", t)[:9] or 0)
-    return n * 1000 if n < 1000 and "тыс" in t.lower() else n
+    """«29 900.00 ₽» и «29,9 тыс. ₽» это 29 900. В «29.900 ₽» точка делит тысячи: дробь бывает из одной или двух цифр."""
+    m = re.search(r"(\d{1,3}(?:[\s.,]+\d{3})+|\d+)(?:[.,](\d{1,2}))?\D*$", t)
+    n = int(re.sub(r"\D", "", m.group(1))[:9]) if m else 0
+    if n < 1000 and "тыс" in t.lower():
+        return n * 1000 + int((m.group(2) or "0").ljust(3, "0"))
+    return n
 
 
 def _ceny_stranicy(x):
@@ -633,6 +649,9 @@ def main(argv=None, otkryt=zg.otkryt, vyvod=print):
     zhivye = [x for x in stranicy if x["d"]]
     vyvod("Обход %s: открыто %d, из них страниц %d; в карте сайта %d, в списке %d" % (
         zg.sayt(stranicy[0]["url"]), len(stranicy), len(zhivye), len(sayt["adresa"]), len(spisok)))
+    if sayt["chuzhie"]["список"]:
+        vyvod("В списке адреса не этого сайта, их не смотрел: %d, первый %s" % (
+            len(sayt["chuzhie"]["список"]), sayt["chuzhie"]["список"][0]))
     if prob:
         vyvod("Услуги без страницы искал по адресам, похожим на соседние: открыл адресов %d, нашёл страниц %d%s" % (
             prob, len(nashli), ": " + ", ".join(imya(x["url"]) for x in nashli) if nashli else ""))

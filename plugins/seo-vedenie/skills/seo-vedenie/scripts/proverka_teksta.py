@@ -50,6 +50,7 @@ chernovik как tz, но «[уточнить]» норма. В ТЗ прове�
   python proverka_teksta.py --meta --title "Имплантация зубов в Городе от 30 000 ₽" --marker имплантац --marker город
 """
 import argparse
+import html
 import json
 import re
 import sys
@@ -97,13 +98,27 @@ CHISLO = re.compile(r"(?<![\w.,/-])" + ODNO + r"(?![\w.]*\d)")
 # «4-6 месяцев», «1,5–2 мм», «27 900-35 000 ₽»: проверяем оба конца. Даты, время и телефоны сюда не попадают.
 DIAPAZON = re.compile(r"(?<![\w.,:/–—-])" + ODNO + r"\s?[-–—]\s?" + ODNO + r"(?![\w.:/–—-]*\d)")
 CHASY = re.compile(r"(?<![\d:])(\d{1,2}):[0-5]\d(?![\d:])")
-EDINICA = re.compile(r"^\s*(?:₽|руб|р\.|%|процент|тыс|лет|год|мес|дн|день|дней|недел|сут|час|мин|шт|раз|сеанс|процедур|визит|при[её]м|"
+EDINICA = re.compile(r"^\s*(?:₽|руб|р\b|%|процент|тыс|млн|миллион|лет|год|мес|дн|день|дней|недел|сут|час|мин|шт|раз|сеанс|процедур|визит|при[её]м|"
                      r"имплант|зуб|см|мм|мл|мг|°)", re.I)
-PERED = re.compile(r"(?:\bот|\bдо|\bза|\bстаж\w*|\bцен\w*|\bстоимост\w*|\bскидк\w*)\s*$", re.I)
+PERED = re.compile(r"(?:\bот|\bдо|\bза|\bстаж\w*|\bцен\w*|\bстоимост\w*|\bскидк\w*)\s*[:–—-]?\s*$", re.I)
+# «Цена импланта Osstem: 39900» без знака рубля: слово о цене стоит раньше в той же фразе
+O_CENE = re.compile(r"(?:\bцен\w*|\bстоимост\w*|\bстоит|\bстоят|\bобойд[её]тся)[^\d.;!?|]{0,40}$", re.I)
+MNOZHITEL = re.compile(r"\s*((?:до|и|или|[-–—])\s*\d[\d ,.]*)?\s*(тыс|млн|миллион)", re.I)   # «25 до 40 тысяч», «29,9 тыс.»
+TEG = re.compile(r"</?[a-z][^<>\n]{0,300}>", re.I)
+RAZMETKA = re.compile(r"\*+|~~|`|(?<!\w)_+(?=\S)|(?<=\S)_+(?!\w)")
+PROBELY = {0xA0: " ", 0x2007: " ", 0x2009: " ", 0x202F: " ", 0xAD: None, 0x200B: None}
 EMODZI = re.compile("[\U0001F300-\U0001FAFF☀-➿⭐⬆✅❌✔✨]")
 META_LISHNEE = re.compile(r"рейтинг|\d+\s*отзыв|\bакци[яи]\b.{0,40}\bдо\s+\d|\bмин\w*\s+от\s+метро", re.I)
 MESYAC = re.compile(r"^\s*(?:январ|феврал|март|апрел|ма[яй]|июн|июл|август|сентябр|октябр|ноябр|декабр)", re.I)
 POLE_TZ = re.compile(r"^([А-ЯЁA-Z][^:\n>]{0,40}):\s*(.*)$")
+# Поля бланка задания. Внутри «Должно стать» любая другая строка с двоеточием («Цена импланта: 99 000 ₽») это текст сайта.
+# Тот же список в scripts/lib/tz.py; одинаковость держит тест.
+POLYA_TZ = frozenset((
+    "Что", "Зачем", "Пациенту", "Другой поисковик", "Нужен ок", "Нужен ок руководителя", "Блок по библиотеке", "Было",
+    "Должно стать", "Где", "Где правим", "Не трогать", "Откуда данные", "Запасной ход", "Как проверить", "Признаки",
+    "Вычитал врач", "Справка", "Прогон", "Отметка человека", "Отметка проекта", "Срок", "Тип и срок", "Кто вносит", "Внести до",
+    "Статус", "Страница", "Адрес", "Пакет", "ТЗ", "Прогноз", "Группа и поиск", "Цифра до", "Цифра «до»", "Условие отката",
+    "Контрольные URL", "Контрольные страницы"))
 
 
 def norm_chislo(celoe, drob=None):
@@ -114,12 +129,32 @@ def norm_chislo(celoe, drob=None):
     return str(int(c))
 
 
+def bez_razmetki(s):
+    """Строка, какой её увидит человек: «от **39 900** ₽», «<b>39 900</b>&nbsp;&#8381;» -> «от 39 900 ₽»."""
+    return RAZMETKA.sub("", html.unescape(TEG.sub(" ", s)).translate(PROBELY))
+
+
+def umnozhit(celoe, drob, slovo):
+    """«29,9» и «тыс» -> «29900»."""
+    return str(int(round(float(norm_chislo(celoe, drob)) * (1000 if slovo.lower() == "тыс" else 1000000))))
+
+
 def chisla_faktov(tekst):
     """Все числа файла фактов (любой формат: YAML, MD, CSV) -> множество канонических строк."""
-    rez = {norm_chislo(m.group(1), m.group(2)) for m in CHISLO.finditer(tekst or "")}
-    for m in DIAPAZON.finditer(tekst or ""):
-        rez |= {norm_chislo(m.group(1), m.group(2)), norm_chislo(m.group(3), m.group(4))}
-    return rez | {norm_chislo(m.group(1)) for m in CHASY.finditer(tekst or "")}
+    tekst = html.unescape(tekst or "").translate(PROBELY)
+    rez = {norm_chislo(m.group(1)) for m in CHASY.finditer(tekst)}
+    for m in CHISLO.finditer(tekst):
+        rez.add(norm_chislo(m.group(1), m.group(2)))
+        mn = MNOZHITEL.match(tekst, m.end())
+        if mn:
+            rez.add(umnozhit(m.group(1), m.group(2), mn.group(2)))
+    for m in DIAPAZON.finditer(tekst):
+        mn = MNOZHITEL.match(tekst, m.end())
+        for celoe, drob in (m.group(1, 2), m.group(3, 4)):
+            rez.add(norm_chislo(celoe, drob))
+            if mn:
+                rez.add(umnozhit(celoe, drob, mn.group(2)))
+    return rez
 
 
 def chisla_teksta(s):
@@ -136,17 +171,38 @@ def chisla_teksta(s):
         do, posle = s[:m.start()], s[m.end():]
         if re.search(r"\d[.:/-]$", do) or re.match(r"^[.:/-]\d", posle) or re.search(r"[ПКHОRУЭТ]-$", do):
             continue  # даты, время, номера П-N, H-02
-        if not (EDINICA.match(posle) or PERED.search(do)):
+        razryady = not celoe.isdigit()      # «39 900» и без «₽» цена или счёт; «8 800 555 35 35» телефон
+        if razryady and (re.search(r"\+\s*$", do) or re.match(r"\s?\d", posle)):
             continue
-        if re.match(r"^\s*год", posle, re.I) and 1900 <= int(re.sub(r"\D", "", celoe)) <= 2100:
-            continue  # «в 2026 году»: это год, а не факт клиники
+        god = not razryady and not drob and 1900 <= int(celoe) <= 2100
+        if not (razryady or EDINICA.match(posle) or PERED.search(do) or (len(celoe) > 2 and not god and O_CENE.search(do))):
+            continue
+        if god and (re.match(r"^\s*год", posle, re.I) or (2020 <= int(celoe) < 2040 and not EDINICA.match(posle)
+                                                         and re.search(r"(?:цен|стоимост)\w*\W*$", do, re.I))):
+            continue  # «в 2026 году», «Цены 2026»: это год, а не факт клиники
         if MESYAC.match(posle):
             continue  # «до 1 марта»: дата
-        varianty = {norm_chislo(celoe, drob)}
-        if re.match(r"\s*тыс", posle, re.I) and not drob:
-            varianty.add(norm_chislo(celoe + "000"))        # «40 тысяч» и «40 000» одно и то же
+        varianty, mn = {norm_chislo(celoe, drob)}, MNOZHITEL.match(posle)
+        if mn:                              # «40 тысяч» это 40 000; в «от 25 до 40 тысяч» первое число бывает и просто 25
+            varianty = {umnozhit(celoe, drob, mn.group(2))} | (varianty if mn.group(1) else set())
         itog.append((celoe + ("," + drob if drob else ""), varianty, m))
     return itog
+
+
+def edinicy_stolbcov(shapka):
+    """Шапка таблицы -> единица каждого столбца: «Цена» и «Стоимость, ₽» -> «₽», «Срок, мес.» -> «мес.», иначе пусто."""
+    rez = []
+    for c in shapka.split("|"):
+        hvost = re.split(r"[,(]", c)[-1].strip(" )") if re.search(r"[,(]", c) else ""
+        rez.append("₽" if re.search(r"₽|\bруб|\bцен|\bстоимост|\bпрайс", c, re.I) else hvost if EDINICA.match(hvost) else "")
+    return rez
+
+
+def s_edinicami(stroka, edinicy):
+    """Строка таблицы с единицами из шапки: «| Имплант | 39900 |» под «Цена, ₽» читаем как «39900 ₽»."""
+    yach = stroka.split("|")
+    return "|".join("%s %s " % (c.rstrip(), e) if e and re.search(r"\d\s*$", c) else c
+                    for c, e in zip(yach, edinicy + [""] * len(yach)))
 
 
 YAML_FAKTY = re.compile(r"^(?:klinika|filialy|prays|pod_klyuch|vrachi|usloviya|medicina|voprosy|chego_ne_\w+)\s*:", re.M)
@@ -240,7 +296,8 @@ def kuski_dlya_proverki(tekst):
                 rez.append((i, ostatok))
             continue
         if v_bloke:
-            if s.startswith("#") or (POLE_TZ.match(s) and not s.startswith(">")):
+            pole = POLE_TZ.match(s)
+            if s.startswith("#") or (pole and pole.group(1).strip() in POLYA_TZ):
                 v_bloke = False
                 continue
             if s.strip():
@@ -294,9 +351,9 @@ def proverit_kuski(kuski, rezhim="tz", fakty=None, stop_list=()):
     zaprety = [(slovo, shablon_zapreta(slovo)) for slovo in dict.fromkeys(nelzya)]
     zakon_uroven = FLAG_YURISTU if rezhim == "sayt" else BLOK
     obshchiy = FLAG if rezhim == "sayt" else BLOK
-    bez_faktov = []
+    bez_faktov, edinicy = [], None
     for i, s in kuski:
-        s = GALOCHKA.sub("", s)
+        s = bez_razmetki(GALOCHKA.sub("", s))
         n_utochnit = len(UTOCHNIT.findall(s))
         if n_utochnit and rezhim != "chernovik":
             nahodki.append(_naydeno(obshchiy, "«[уточнить]» %d шт.: текст не готов к выкладке" % n_utochnit, i, s,
@@ -330,6 +387,9 @@ def proverit_kuski(kuski, rezhim="tz", fakty=None, stop_list=()):
             if m:
                 nahodki.append(_naydeno(obshchiy, "клиника так не говорит: «%s»" % slovo, i, okno(s, m),
                                         "убрать: слово стоит в chego_ne_govorim листа фактов"))
+        v_tablice = s.lstrip("> ").startswith("|")
+        edinicy = None if not v_tablice else edinicy_stolbcov(s) if edinicy is None else edinicy
+        s = s_edinicami(s, edinicy) if v_tablice else s
         for chislo, varianty, m in chisla_teksta(s):
             if chisla_f is None:
                 bez_faktov.append((i, chislo))

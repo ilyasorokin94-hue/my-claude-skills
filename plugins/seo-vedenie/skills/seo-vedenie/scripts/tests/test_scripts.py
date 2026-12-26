@@ -137,6 +137,12 @@ class Sverka(unittest.TestCase):
         self.assertIn("H1: 2", z)
         self.assertIn("нет canonical", z)
 
+    def test_adres_s_oshibkoy_ne_ronyaet_sverku(self):
+        self.assertEqual(sverka_stranic.vnutrennie_ssylki(["http://[adres]/", "http://tel:+7900", "skype:x?call", "/ceny/"], "https://k.ru/"),
+                         ["https://k.ru/ceny/"])
+        for a in ("http://[adres]/", "http://k.ru:+7/"):
+            self.assertEqual(sverka_stranic.adres("https://k.ru/", a), a)
+
     def test_noindex_i_chuzhoy_canonical(self):
         s = dict.fromkeys(sverka_stranic.POLYA, "")
         s.update(sverka_stranic.razobrat_html(

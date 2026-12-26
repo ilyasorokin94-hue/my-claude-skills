@@ -88,6 +88,38 @@ class ProverkaTeksta(unittest.TestCase):
         self.assertEqual(chisla("Мост 27 900-35 000 ₽, 3–5 приёмов."), ["27 900", "35 000", "3", "5"])
         self.assertEqual(chisla("В 2025–2026 годах, 2-3 марта, 8-800-200-30-40, с 01.12-15.12, 9:00-18:00."), [])
 
+    def test_cena_v_lyubom_vide(self):
+        """Неверную цену ловим жирной, в таблице, без «₽» и со знаком-кодом; верную в тех же видах пропускаем."""
+        fakty = "prays:\n  - {usluga: имплант, cena: 29 900 ₽}\n  - {usluga: кость, cena_ot: 25 000, cena_do: 40 000}\n  - {usluga: снимок, cena: 500}\n"
+        def chisla(tekst):
+            kuski = list(enumerate(tekst.split("\n"), 1))
+            return [n["pravilo"].split("«")[1].split("»")[0] for n in proverka_teksta.proverit_kuski(kuski, "chernovik", fakty)
+                    if n["pravilo"].startswith("число")]
+        for vid in ("от **%s** ₽", "Цена: %s", "<b>%s</b>&nbsp;&#8381;", "%s\u00a0р.", "Имплант, %s", "Стоимость имплантации %s",
+                    "| Услуга | Цена, ₽ |\n|---|---|\n| Имплант | %s |"):
+            self.assertEqual(chisla(vid % "39 900"), ["39 900"], vid)
+            self.assertEqual(chisla(vid % "29 900"), [], vid)
+        self.assertEqual(chisla("| Услуга | Цена | Срок, мес. |\n|---|---|---|\n| Снимок | 900 | 7 |"), ["900", "7"])
+        self.assertEqual(chisla("Цена импланта: 39900. Имплант 39900р"), ["39900", "39900"])
+        self.assertEqual(chisla("Кость от 25 до 40 тысяч рублей, имплант 29,9 тыс. ₽, кость 25–40 тыс. ₽"), [])
+        self.assertEqual(chisla("Имплант 39,9 тыс. ₽, снимок 500 тысяч ₽"), ["39,9", "500"])
+        self.assertEqual(chisla("Цены 2026. Звоните 8 800 555 35 35, +7 000 555 01 14"), [])
+
+    def test_stroka_s_dvoetochiem_eto_tekst_a_ne_pole(self):
+        """«Цена импланта: 99 000 ₽» внутри «Должно стать» раньше обрывала проверку."""
+        tekst = ("## П-1 · /a/\nБыло:\nЦена: 1\n\nДолжно стать:\nИмпланты в клинике\nH1: Импланты\nЦена импланта: 99 000 ₽\n"
+                 "Работа стоит 88 000 ₽\nГде: первый экран\nСрок: 28 дней\n")
+        self.assertEqual([i for i, _ in proverka_teksta.kuski_dlya_proverki(tekst)], [6, 7, 8, 9])
+        polya = lib_tz.razobrat(tekst)[0]["polya"]
+        self.assertEqual(polya["Было"], "Цена: 1")
+        self.assertIn("Цена импланта: 99 000 ₽\nРабота стоит", polya["Должно стать"])
+        self.assertEqual(polya["Где"], "первый экран")
+        self.assertEqual(proverka_teksta.POLYA_TZ, lib_tz.POLYA)
+        blank = (Path(__file__).resolve().parents[2] / "shablony" / "tz.md").read_text(encoding="utf-8")
+        polya_blanka = set(re.findall(r"^([А-ЯЁ][а-яё «»]{1,40}):", blank.split("## П-N (главная)")[1].split("## После выкладки")[0], re.M))
+        self.assertGreater(len(polya_blanka), 12)
+        self.assertEqual(polya_blanka - lib_tz.POLYA, set())
+
     def test_plejsholdery_i_utochnit(self):
         self.assertEqual(self.urovni("Цена [цена] в {город}")[0][0], proverka_teksta.BLOK)
         self.assertEqual(self.urovni("Стаж [уточнить]")[0][0], proverka_teksta.BLOK)

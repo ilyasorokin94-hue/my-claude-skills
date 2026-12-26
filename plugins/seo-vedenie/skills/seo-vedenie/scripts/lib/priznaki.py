@@ -119,6 +119,11 @@ def fragmenty_teksta(priznaki):
     return [p["znachenie"] for p in priznaki if p["vid"] == "tekst"]
 
 
+# Заглушка «Подождите» или пустой ответ: старого текста там нет, но и правка не внесена. Нашли новый текст: страница настоящая.
+SLOV_ZAGLUSHKI = 50
+SODERZHANIE = ("title", "h1", "description", "tekst")
+
+
 def proverit(priznaki, stranica):
     """Признаки против страницы (строка sverka_stranic.proverit с текстом).
 
@@ -173,4 +178,9 @@ def proverit(priznaki, stranica):
             ok = bool(est) and tablicy.klyuch_adresa(est) == tablicy.klyuch_adresa(znach)
             fakt = "canonical «%s»" % est
         rez.append({"priznak": p["ishodnik"], "ok": ok, "fakt": fakt})
+    slov = len(re.findall(r"\w+", tekst or ""))
+    if slov < SLOV_ZAGLUSHKI and not any(p["vid"] in SODERZHANIE and x["ok"] for p, x in zip(priznaki, rez)):
+        for p, x in zip(priznaki, rez):
+            if p["vid"] == "net" and x["ok"]:
+                x.update(ok=None, fakt="на странице слов %d, похоже на заглушку: открой её глазами" % slov)
     return rez
