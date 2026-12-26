@@ -93,6 +93,18 @@ class RaznostRaznostey(unittest.TestCase):
         r = zamer.sud_paketa(okno(100, 125), okno(300, 280), 4)
         self.assertEqual(r["kod"], "shum")
 
+    def test_slovo_pomoglo_trebuet_sta_perehodov_v_okne(self):
+        r = zamer.sud_paketa(okno(40, 75), okno(300, 310), 4)
+        self.assertEqual(r["kod"], "rost")
+        malo = [z for z in r["zamechaniya"] if "для слова «помогло» мало людей" in z]
+        self.assertEqual(len(malo), 1, r["zamechaniya"])
+        self.assertIn("сейчас 40 и 75", malo[0])
+        r = zamer.sud_paketa(okno(20, 30, 900, 1300), okno(50, 52, 3000, 3100), 3)
+        self.assertTrue(any("сейчас 20 и 30" in z for z in r["zamechaniya"]), r["zamechaniya"])
+        r = zamer.sud_paketa(okno(100, 150), okno(300, 310), 4)
+        self.assertEqual(r["kod"], "rost")
+        self.assertFalse(any("помогло" in z for z in r["zamechaniya"]), r["zamechaniya"])
+
     def test_sud_poziciya_tolko_spravka(self):
         p = okno(60, 95)
         k = okno(300, 310)

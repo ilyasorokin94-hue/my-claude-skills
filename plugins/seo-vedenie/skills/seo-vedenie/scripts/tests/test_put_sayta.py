@@ -187,6 +187,53 @@ class Hod(Put):
             sdelano = {k for _, _, k in self.proyti("а", (molchat,))[0]}
             self.assertEqual([k for k in delaetsya if k not in sdelano], [], "молчит %s" % molchat)
 
+    def test_novyy_sayt_trebovaniya_ne_zhdut_kabinetov(self):
+        """Сайта ещё нет, кабинеты и счётчик открыть не на чем: разработчик всё равно получает требования до вёрстки."""
+        kody = [k for _, _, k in self.proyti("б", ("1.2",))[0]]
+        self.assertEqual([k for k in ("3.2", "4.7", "5.1") if k not in kody], [], "новый сайт, молчит 1.2")
+        self.assertLess(kody.index("4.7"), kody.index("5.1"))
+
+    def test_dostupa_net_rabota_idyot(self):
+        """Кабинеты не дают: стоят только шаги, где без кабинета никак, а задание, выкладка и отчёт идут."""
+        for vhod in ("а", "в"):
+            kody = [k for _, _, k in self.proyti(vhod, ("1.2",))[0]]
+            self.assertEqual([k for k in ("2.1", "2.8", "3.2", "5.1", "5.4", "6.1") if k not in kody], [], "вход «%s», молчит 1.2" % vhod)
+        kody = [k for _, _, k in self.proyti("а", ("1.2",))[0]]
+        self.assertEqual([k for k in ("2.6", "5.8", "10.3") if k not in kody], [])
+
+    def test_den_otkrytiya_srazu_posle_vykladki(self):
+        for vhod in ("б", "в"):
+            kody = [k for _, _, k in self.proyti(vhod)[0]]
+            self.assertEqual(kody.index("3.8"), kody.index("5.8") + 1, "вход «%s»" % vhod)
+
+    def test_posle_vorot_etap_po_sleduyushchemu_shagu(self):
+        ryady = self.ryady()
+        self.zakryt(ryady, *[k for k in self.d["vhody"]["а"]["poryadok"] if int(k.split(".")[0]) < 6 and k != "5.9"])
+        for r in ryady:
+            if r["shag"] == "5.9":
+                r.update({"status": "ждём Яндекс", "sleduyushchee": "28-й день", "srok": "2026-03-30"})
+        s = self.gde(ryady)
+        self.assertEqual((s["etap"]["kod"], s["sleduyushchiy"]["shag"]), ("6", "6.1"))   # этапы 6-9 не начаты: это не «рост»
+
+    def test_zakrytyy_put_zovyot_na_sleduyushchiy_krug(self):
+        ryady = self.ryady()
+        self.zakryt(ryady, *[k for k in self.d["vhody"]["а"]["poryadok"]])
+        self.assertIsNone(self.gde(ryady)["sleduyushchiy"])
+        s = self.gde(ryady, segodnya=date(2026, 4, 15))
+        self.assertEqual(s["sleduyushchiy"]["shag"], "10.1")   # круг начинаем с того, что подействовало
+        self.assertIn("10.3", [k["shag"] for k in s["pora"]])
+        self.assertNotIn("Открытых шагов нет.", ps.tekst_gde(s))
+
+    def test_podoshedshiy_srok_vyshe_sleduyushchego_shaga(self):
+        ryady = self.ryady()
+        self.zakryt(ryady, "1.1")
+        for r in ryady:
+            if r["shag"] == "1.4":
+                r.update({"status": "ждём клинику", "sleduyushchee": "прайс и врачи", "srok": "2026-02-28"})
+        t = ps.tekst_gde(self.gde(ryady))
+        self.assertLess(t.index("подошёл срок"), t.index("Следующий шаг:"))
+        self.assertEqual(t.count("прайс и врачи"), 1)
+
     def test_rabotayushchiy_sayt_ne_pravim_do_snimka(self):
         ryady = self.ryady()
         self.zakryt(ryady, "1.1", "1.2", "1.3", "1.4", "1.5")
@@ -232,7 +279,7 @@ class Hod(Put):
         self.assertEqual((s["etap"]["kod"], s["sleduyushchiy"]["shag"]), ("3", "3.1"))
         ryadom = {k["shag"]: k["derzhit"] for k in s["ryadom"]}
         self.assertEqual(ryadom.get("6.1"), "проект")       # исполнитель занят этапом 3, но врачи идут рядом
-        self.assertEqual(ryadom.get("8.1"), "клиника")
+        self.assertEqual(ryadom.get("8.1"), "агент")
         self.assertNotIn("8.4", ryadom)
 
     def test_vorota_s_hvostom(self):
@@ -431,6 +478,19 @@ class Fayl(Put):
         shapka, ryady = ps.prochitat_i_proverit(self.d, self.put)
         self.assertEqual([(r["shag"], r["napravlenie"], r["status"]) for r in ryady if r["shag"] in ("2.4", "5.6")],
                          [("2.4", "", "не начато"), ("5.6", "Имплантация", "не начато"), ("5.6", "Брекеты", "не начато")])
+
+    def test_shag_ushyol_iz_vhoda_fayl_zhiv(self):
+        """Методика убрала шаг из входа: старый файл клиники читается, а не останавливает «что дальше»."""
+        self.nachat("б")
+        celyy = self.put.read_text(encoding="utf-8")
+        self.put.write_text(celyy + "7.1\t\tне начато\t\t\t\t\t\n", encoding="utf-8")
+        kod, vyvod = tiho(["gde", str(self.put)] + SEGODNYA)
+        self.assertEqual(kod, 0, vyvod)
+        self.assertNotIn("7.1", vyvod)
+        self.put.write_text(celyy + "7.1\t\tготово\t2026-03-01\t\t\t\tфайл\n", encoding="utf-8")
+        kod, vyvod = tiho(["gde", str(self.put)] + SEGODNYA)
+        self.assertEqual(kod, 2, vyvod)
+        self.assertIn("этого шага нет", vyvod)
 
 
 class Svod(Put):

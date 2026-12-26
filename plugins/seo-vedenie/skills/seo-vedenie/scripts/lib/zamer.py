@@ -40,6 +40,7 @@ MIN_SUMMA_SHUM = 10         # «до + после» меньше 10 кликов
 POROG_POKAZOV_OBEKTA = 50   # запрос или страница меньше 50 показов за 28 дней: шум
 POROG_KLIKOV_PAKETA = 100   # пакет судим по кликам от 100 кликов «до + после»
 POROG_POKAZOV_PAKETA = 1000  # иначе по показам от 1 000 «до + после», иначе «мало данных»
+MIN_KLIKOV_OKNA = 100       # для слова «помогло»: столько переходов нужно в каждом окне
 MIN_KONTROL = 3             # контрольных страниц того же шаблона не меньше
 OKNO = 28                   # дней в окне суда
 OTKRYTA_CHEREZ = 28         # страница пакета открыта через 28 дней от «робот увидел»
@@ -243,8 +244,25 @@ def sud_paketa(paket, kontrol, kontrol_stranic, placebo=None, sobytiya=()):
             _vyvod(rez, "shum", "пакет: %s; против контроля: %s" % (rez["paket"]["prichina"], rez["did"]["prichina"]))
         else:
             _vyvod(rez, rez["did"]["kod"], rez["did"]["prichina"])
+    if rez["kod"] == "rost":
+        malo = _malo_dlya_pomoglo(paket)
+        if malo:
+            rez["zamechaniya"].append(malo)
     rez["itog_zhurnala"] = ITOG_ZHURNALA[rez["kod"]]
     return rez
+
+
+def _malo_dlya_pomoglo(paket):
+    """Рост есть, но людей мало: словом «помогло» его ещё не называем."""
+    kliki = [paket[okno].get("kliki") for okno in ("do", "posle")]
+    if None not in kliki and min(kliki) >= MIN_KLIKOV_OKNA:
+        return ""
+    skolko = ("переходы неизвестны" if None in kliki
+              else "сейчас %d и %d" % (kliki[0], kliki[1]))
+    return ("для слова «помогло» мало людей: нужно по %d переходов в каждом окне, %s; "
+            "пишем «рано судить» и ждём следующий замер, а на последнем сроке «не видно» "
+            "(правку оставляем, если она полезна пациенту)"
+            % (MIN_KLIKOV_OKNA, skolko))
 
 
 def okna(nachalo, dney=OKNO, vylozheno=None):

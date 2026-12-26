@@ -4,6 +4,7 @@ proverka_tz, proverka_teksta, lint_otcheta, alice_sov. Данные вымышл
 """
 import io
 import json
+import re
 import shutil
 import sys
 import tempfile
@@ -19,6 +20,7 @@ import alice_sov  # noqa: E402
 import lint_otcheta  # noqa: E402
 import proverka_teksta  # noqa: E402
 import proverka_tz  # noqa: E402
+from lib import tz as lib_tz  # noqa: E402
 
 
 def tiho(func, *args, **kwargs):
@@ -174,6 +176,11 @@ TZ = """# ТЗ на правки сайта от 2026-12-14
 """
 
 
+def novyy_vid(tz):
+    """То же задание с одним номером на правку: «## П-1 (главная) · /адрес/»."""
+    return re.sub(r"(?m)^## Правка \d+( \(главная\))? · (П-\d+)", r"## \2\1", tz)
+
+
 class ProverkaTz(Papka):
     def zapusk(self, *dop, tz=TZ):
         (self.seo / "zhurnal-pravok.md").write_text(ZHURNAL, encoding="utf-8")
@@ -209,6 +216,24 @@ class ProverkaTz(Papka):
         rem = g["ремонт"]
         self.assertEqual(rem["условие отката"][0], proverka_tz.NE_PRIMENIMO)
         self.assertEqual(rem["правка в журнале"][0], proverka_tz.FLAG)
+
+    def test_odin_nomer_v_zagolovke(self):
+        """Заголовок «## П-1 (главная) · /адрес/» проверяется так же, как прежний «Правка 1 · П-1»."""
+        tz = novyy_vid(TZ)
+        self.assertIn("## П-1 (главная) · /services/a/", tz)
+        self.assertNotIn("## Правка", tz)
+        punkty = {p["pravka"]: p for p in lib_tz.razobrat(tz)}
+        self.assertEqual((punkty["П-1"]["vid"], punkty["П-1"]["adres"]), ("pravka", "/services/a/"))
+        self.assertEqual((punkty["П-5"]["vid"], punkty["П-5"]["adres"]), ("pravka", "/services/e/"))
+
+        def itogi(tekst):
+            (self.seo / "zhurnal-pravok.md").write_text(ZHURNAL, encoding="utf-8")
+            put = self.seo / "razbory" / "2026-12-14" / "tz.md"
+            put.write_text(tekst, encoding="utf-8")
+            kod, vyvod = tiho(proverka_tz.main, [str(put), "--json"])
+            return kod, [[(g["geyt"], g["uroven"]) for g in r["geyty"]] for r in json.loads(vyvod)["punkty"]]
+
+        self.assertEqual(itogi(tz), itogi(TZ))
 
     def test_bez_top5_flag_i_direktiva_s_otmetkoy(self):
         tz = ("# ТЗ\n\n## Правка 1 · П-1 · /services/a/\nЧто: noindex на страницу печати.\nГде: meta robots.\n"
@@ -450,6 +475,16 @@ class LintOtcheta(Papka):
         kod, vyvod = tiho(lint_otcheta.main, [str(put), "--korotko"])
         self.assertEqual(kod, 3, vyvod)
         self.assertIn("П-07", vyvod)
+        put.write_text("Меняем цены на странице имплантации. Ждём от задания 20–40 кликов в месяц.\n", encoding="utf-8")
+        kod, vyvod = tiho(lint_otcheta.main, [str(put), "--korotko"])
+        self.assertEqual(kod, 3, vyvod)
+        self.assertIn("прогноз", vyvod)
+        put.write_text("CTR вырос. ПК-3 на D+28 подтвердился, дальше 5.4.\n", encoding="utf-8")
+        kod, vyvod = tiho(lint_otcheta.main, [str(put), "--korotko"])
+        self.assertEqual((kod, vyvod.count("[флаг]")), (0, 4), vyvod)   # термин и номера это подсказка, а не запрет
+        put.write_text("Ждём робота с 12 декабря, за 28 дней пришло 400 переходов, CTR (доля нажатий) подрос.\n", encoding="utf-8")
+        kod, vyvod = tiho(lint_otcheta.main, [str(put), "--korotko"])
+        self.assertEqual((kod, vyvod.count("[флаг]")), (0, 0), vyvod)
 
     def otchet_klinike(self, tekst):
         put = self.seo / "otchety" / "2026-12-28.md"
@@ -480,6 +515,18 @@ class LintOtcheta(Papka):
         blank = (Path(lint_otcheta.__file__).resolve().parents[1] / "shablony" / "otchet-klinike.md").read_text(encoding="utf-8")
         for r in lint_otcheta.RAZDELY_KLINIKE:
             self.assertIn("\n## %s\n" % r, blank)
+
+    def test_nezapolnennyy_blank_klinike_ne_uhodit(self):
+        """Поставили только период: учебные цифры и подсказки в скобках до клиники не доходят."""
+        blank = (Path(lint_otcheta.__file__).resolve().parents[1] / "shablony" / "otchet-klinike.md").read_text(encoding="utf-8")
+        tekst = blank.split("```")[1].replace(
+            "Период: ДД.ММ.ГГГГ–ДД.ММ.ГГГГ (28 дней) против ДД.ММ.ГГГГ–ДД.ММ.ГГГГ. Начали работу: ДД.ММ.ГГГГ.",
+            "Период: 28.11.2026–25.12.2026 (28 дней) против 31.10.2026–27.11.2026. Начали работу: 01.09.2026.")
+        self.assertIn("28.11.2026", tekst)
+        kod, vyvod = self.otchet_klinike(tekst.replace("ДД.ММ", "26.12"))
+        self.assertEqual(kod, 3)
+        self.assertIn("строка бланка не заполнена: «[9, 6, 4]»", vyvod)
+        self.assertEqual(self.otchet_klinike(KLINIKE.replace("site.ru/implantaciya", "[имплантация](https://site.ru/implantaciya)"))[0], 0)
 
     def test_vyvod_pered_spiskom_pravok(self):
         """«Вывод» перед «Как поднять позиции» законен, любой другой раздел нет."""

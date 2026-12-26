@@ -101,6 +101,12 @@ TERMINY = re.compile(r"\bCTR\b|сниппет\w*|индексац\w*|канни�
 ZVONOK = re.compile(r"звон(?:ок|к|ил)", re.I)
 NAZHATIE = re.compile(r"нажа|нажим|подменн|коллтрек|отслеживани\w*\s+звонк", re.I)
 DLINA_KLINIKE = 3500
+NEZAPOLNENO = re.compile(r"\[[^\]\n]+\](?!\()|\bДД\.ММ\b|\bГГГГ\b")   # скобки и даты бланка; ссылка [текст](адрес) не в счёт
+# Короткий ответ руководителю: прогноз в кликах и внутренние номера остаются в журнале правок.
+PROGNOZ_SLOVOM = re.compile(r"(?:прогноз|ожида|жд[её]м|принес[её]т|\bдаст\b|\bдадут\b)[^.,;!?\n]{0,60}?\d[\d \u00a0]*"
+                            r"(?:(?:–|-|\u2014)\s*\d[\d \u00a0]*)?\s*(?:клик|переход|заяв)", re.I)
+NOMER_VNUTRI = re.compile(r"\b(?:ПК|П|Р|О)-\d+\b|\bD\+\d+\b|\bz\s*=|(?:шаг\w*|дальше)\s+\d{1,2}\.\d\b", re.I)
+STROK_KOROTKO = 7        # пять строк ответа, строка периода и ссылка
 RASSHIRENIYA = (".tsv", ".csv", ".json", ".md", ".txt")
 MAKS_FAYL = 20 * 1024 * 1024
 
@@ -390,7 +396,7 @@ def proverit(tekst, put="otchet.md", dannye=None, manifest=None, struktura=True)
             for r in ne_ok:
                 if r.get("razdel") and r["razdel"].lower() not in tekst.lower() and \
                         not (r.get("istochnik") and r["istochnik"].split(":")[0].strip().lower() in tekst.lower()):
-                    nah.append(_n(FLAG, "раздел «%s» (%s) не назван в «Что прочитано» или «Чего не было»"
+                    nah.append(_n(FLAG, "раздел «%s» (%s) не назван в «Что прочитано» или «Не проверено»"
                                   % (r["razdel"], r.get("status_tekst") or r.get("status")), "О-07", 1, ""))
     return nah
 
@@ -413,6 +419,8 @@ def proverit_klinike(tekst):
     if not tablica:
         nah.append(_n(NARUSHENIE, "нет таблицы цифр", "О-32", 1, ""))
     for i, s in enumerate(stroki, 1):
+        if NEZAPOLNENO.search(s):
+            nah.append(_n(NARUSHENIE, "строка бланка не заполнена: «%s»" % NEZAPOLNENO.search(s).group(0)[:60], "О-06", i, s))
         if VNUTRENNEE.search(s):
             nah.append(_n(NARUSHENIE, "внутреннее слово «%s»: клиника его не знает" % VNUTRENNEE.search(s).group(0), "О-32", i, s))
         if s.startswith("|") and ZVONOK.search(s) and re.search(r"Метрик", s) and not NAZHATIE.search(s):
@@ -428,6 +436,24 @@ def proverit_klinike(tekst):
     dlina = len(re.sub(r"[|\-\s]+", " ", tekst))
     if dlina > DLINA_KLINIKE:
         nah.append(_n(FLAG, "длиннее одной страницы: %d знаков при пределе %d" % (dlina, DLINA_KLINIKE), "О-32", 1, ""))
+    return nah
+
+
+def proverit_korotko(tekst):
+    """Ответ руководителю: пять строк простыми словами, без прогноза в кликах, внутренних номеров и голых терминов."""
+    nah = [n for n in proverit(tekst, struktura=False) if n["uroven"] == NARUSHENIE]
+    stroki = tekst.splitlines()
+    for i, s in enumerate(stroki, 1):
+        if PROGNOZ_SLOVOM.search(s):
+            nah.append(_n(NARUSHENIE, "прогноз в цифрах руководителю не пишем: он живёт в журнале правок", "О-02", i, s))
+        for t in TERMINY.finditer(s):
+            if "то есть" not in s[t.end():t.end() + 12] and "(" not in s[t.end():t.end() + 3]:
+                nah.append(_n(FLAG, "термин «%s»: заменить обычными словами или сразу объяснить" % t.group(0), "О-32", i, s))
+        for m in NOMER_VNUTRI.finditer(s):
+            nah.append(_n(FLAG, "внутренний номер «%s»: назвать правку словами и адресом" % m.group(0), "О-32", i, s))
+    polnyh = [s for s in stroki if s.strip()]
+    if len(polnyh) > STROK_KOROTKO:
+        nah.append(_n(FLAG, "строк %d, а в ответе до пяти и строка периода" % len(polnyh), "О-32", 1, ""))
     return nah
 
 
@@ -468,11 +494,15 @@ def main(argv=None):
     ap.add_argument("--json", action="store_true", help="только первая проверка, в JSON")
     a = ap.parse_args(argv)
     put = Path(a.otchet)
-    if a.korotko:
-        kod, vyvod = vtoraya_proverka(put, korotko=True)
-        print(vyvod)
-        return kod
     tekst = put.read_text(encoding="utf-8")
+    if a.korotko:
+        nah = proverit_korotko(tekst)
+        narusheniy = sum(1 for n in nah if n["uroven"] == NARUSHENIE)
+        print("Ответ руководителю %s: нарушений %d, флагов %d." % (put, narusheniy, len(nah) - narusheniy))
+        pechat_nahodok(nah)
+        kod, vyvod = vtoraya_proverka(put, korotko=True)
+        print("\n" + vyvod)
+        return 3 if narusheniy or kod else 0
     if a.klinike:
         nah = proverit_klinike(tekst)
         narusheniy = sum(1 for n in nah if n["uroven"] == NARUSHENIE)

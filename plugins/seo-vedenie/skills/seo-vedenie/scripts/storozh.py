@@ -52,6 +52,7 @@ OKNO_VNEDRENIYA = 14    # сколько правок проект вносит 
 OPLATA_DNEY = 30        # домен или хостинг: за столько дней до конца оплаты это уже дело
 POVTOR = (              # что повторяем, через сколько дней, какими словами просят
     ("отчёт клинике", 30, "отчёт клинике"),
+    ("новая статья", 30, "напиши статью"),
     ("ответы нейросетей", 90, "замер ответов нейросетей"),
     ("ревизия статей", 90, "темы статей"),
     ("доля спроса", 90, "пересмотри план"),
@@ -145,12 +146,20 @@ def daty_povtora(seo):
                 otchet = f / "otchet.md"
                 if otchet.is_file() and ITOG_KVARTALA.search(otchet.read_text(encoding="utf-8", errors="replace")):
                     peresmotry.append(d)
+    zhurnal, stati, vylozheno = seo / "zhurnal-pravok.md", [], []
+    if zhurnal.is_file():
+        for p in sroki_zamerov.razobrat(zhurnal.read_text(encoding="utf-8", errors="replace")):
+            d = tablicy.data_iz(sroki_zamerov.pole(p, "Выложено") or "")
+            if d:
+                (stati if (sroki_zamerov.pole(p, "Тип и срок") or "").strip().lower().startswith("статья") else vylozheno).append(d)
+    pervaya = min(vylozheno) if vylozheno else None  # ни отчёта, ни статьи ещё не было: срок идёт от первой выкладки
     yadra = []
     if (seo / "dannye").is_dir():
         yadra = [tablicy.data_iz(f.name + "-01") for f in (seo / "dannye").iterdir()
                  if PAPKA_MESYACA.match(f.name) and (f / "yadro.tsv").is_file()]
     return {
-        "отчёт клинике": _iz_imen(seo / "otchety", "*.md"),
+        "отчёт клинике": _iz_imen(seo / "otchety", "*.md") or pervaya,
+        "новая статья": _pozdnyaya(stati) or pervaya,
         "ответы нейросетей": _iz_imen(seo / "google" / "snimki-otvetov", "*.tsv"),
         "ревизия статей": _iz_tablicy(seo / "stati.tsv"),
         "доля спроса": _iz_tablicy(seo / "snimki.csv", "ya_dolya_10", "g_dolya_10"),

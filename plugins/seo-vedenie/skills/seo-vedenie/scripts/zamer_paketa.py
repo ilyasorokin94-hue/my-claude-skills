@@ -187,7 +187,10 @@ def sudit(paket, pk, n, segodnya, dannye, sobytiya_faily):
         return rez
     nachalo = paket["robot"].get(pk)
     if nachalo is None:
-        rez.update(kod="zhdem_robota", prichina="нет даты «робот увидел» у всех правок пакета (%s)" % pk)
+        ne_vnesli = paket.get("ne_vnesli", [])
+        rez.update(kod="zhdem_robota", prichina="нет даты «робот увидел» у всех правок пакета (%s)" % pk + (
+            "; не выложены %s: прошла неделя после срока, закрой их с итогом «снята», тогда судим внесённое" % ", ".join(ne_vnesli)
+            if ne_vnesli else ""))
         return rez
     srok = nachalo + timedelta(days=n)
     polnye = srok + timedelta(days=zamer.ZAPAS_DANNYH)
@@ -277,11 +280,14 @@ def zapusk(a):
         if faily:
             dannye[pk] = zagruzit(faily, a.brend)
 
-    pakety = {}
+    pakety, ne_vnesli = {}, {}
     for p, s in zip(pravki, sost):
         if not s["paket"] or s["bez_zamera"]:
             continue
         if a.paket and s["paket"] not in a.paket:
+            continue
+        if s["zakryta"] and not s["vylozheno"]:  # «снята»: проект не внёс, судим внесённое
+            ne_vnesli.setdefault(s["paket"], set()).update(tablicy.klyuch_adresa(u) for u in s["adresa"])
             continue
         if not a.paket and s["zakryta"]:
             continue
@@ -299,12 +305,14 @@ def zapusk(a):
                 z["poiskoviki"].append(pk)
     for z in pakety.values():
         vyl = [s for _, s in z["pravki"] if s["vylozheno"]]
+        z["ne_vnesli"] = [s["nomer"] for _, s in z["pravki"] if not s["vylozheno"]] if vyl else []
         for pk in z["poiskoviki"]:
             nuzhen = [s for s in vyl if pk in s["poiskoviki"]]
             daty = [s["robot"].get(pk) for s in nuzhen]
             z["robot"][pk] = max(daty) if nuzhen and all(daty) and len(nuzhen) == len(
                 [s for _, s in z["pravki"] if pk in s["poiskoviki"]]) else None
-        z["klyuchi"] = {tablicy.klyuch_adresa(u) for u in z["stranicy"]}
+        vnesli = {tablicy.klyuch_adresa(u) for _, s in z["pravki"] for u in s["adresa"]}
+        z["klyuchi"] = {tablicy.klyuch_adresa(u) for u in z["stranicy"]} - (ne_vnesli.get(z["nomer"], set()) - vnesli)
         z["kontrol_klyuchi"] = {tablicy.klyuch_adresa(u) for u in z["kontrol"]} - z["klyuchi"]
 
     bez_paketa = [{"nomer": s["nomer"], "stranica": s["stranica"], "vylozheno": s["vylozheno"]}

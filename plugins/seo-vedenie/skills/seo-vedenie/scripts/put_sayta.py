@@ -397,6 +397,14 @@ def dopolnit(d, shapka, ryady):
     return list(dict.fromkeys(net))
 
 
+def ubrat_ushedshie(d, shapka, ryady):
+    """Шаг методики ушёл из входа, а пустая строка в файле осталась: она не мешает. Сделанное не трогаем."""
+    if shapka.get("вход") not in d["vhody"]:
+        return ryady
+    ushli = set(shagi(d)) - set(dostupnye(d, shapka["вход"]))
+    return [r for r in ryady if r["shag"] not in ushli or r["status"] not in (NE_NACHATO, NE_NUZHNO)]
+
+
 # --- где сайт ---------------------------------------------------------------
 
 def derzhit(d, r):
@@ -479,7 +487,13 @@ def sostoyanie(d, shapka, ryady, segodnya):
              [r for r in idut if r["status"] == NE_NACHATO and not mozhno(d, vhod, ryady, r)]
     # Первым идёт шаг, который открывает ворота этого этапа. Держат его другие: доделываем начатое и хвосты.
     u_vorot = [r for r in gotovy if r["shag"] in vorota and shagi(d)[r["shag"]]["etap"] == etap["kod"]]
-    sleduyushchiy = (u_vorot + gotovy)[0] if gotovy else None
+    # Круг: закрытый шаг с полем «povtor» (дней) снова на очереди, когда срок подошёл. Первым последний этап: что подействовало.
+    pora = [r for r in po_por if r["status"] == GOTOVO and shagi(d)[r["shag"]].get("povtor") and tablicy.data_iz(r["data"] or "")
+            and (segodnya - tablicy.data_iz(r["data"])).days >= shagi(d)[r["shag"]]["povtor"]]
+    pora.sort(key=lambda r: shagi(d)[r["shag"]]["etap"] != d["etapy"][-1]["kod"])
+    sleduyushchiy = (u_vorot + gotovy + pora)[0] if gotovy or pora else None
+    if not derzhit_kod and sleduyushchiy:  # ворота позади, а работа ещё есть: показываем её этап, а не последний
+        etap = etapy[shagi(d)[sleduyushchiy["shag"]]["etap"]]
     # Рядом: по одному шагу на каждого другого исполнителя, и отдельно по этапам, которые идут рядом.
     def polosa(r):
         return bool(etapy[shagi(d)[r["shag"]]["etap"]].get("ryadom")), derzhit(d, r)
@@ -515,6 +529,7 @@ def sostoyanie(d, shapka, ryady, segodnya):
         "ryadom": ryadom,
         "zhdyom": [k for k in kratko if k["status"] in ZHDYOM],
         "prosrocheno": [k for k in kratko if k["prosrochen_dney"] > 0],
+        "pora": [dict(_kratko(d, r, segodnya), dney=(segodnya - tablicy.data_iz(r["data"])).days) for r in pora],
         "napravleniya": napravleniya, "etapy": yacheyki,
         "otmetka": max(otmetki).isoformat() if otmetki else "",
         "otmetka_dney": dney,
@@ -545,14 +560,20 @@ def tekst_gde(s):
     if resheniya:
         rez.append("Сначала решение руководителя:")
         rez += ["  - %s" % strokoy(k) for k in resheniya]
+    podoshlo = [k for k in s["prosrocheno"] if k["status"] != ZHDYOM_RUK and k != s["sleduyushchiy"]]
+    if podoshlo:
+        rez.append("Сначала то, у чего подошёл срок:")
+        rez += ["  - %s" % strokoy(k) for k in podoshlo]
     if s["sleduyushchiy"]:
         rez.append("Следующий шаг: %s." % strokoy(s["sleduyushchiy"]))
         rez.append("Зачем он: %s" % s["sleduyushchiy"]["prosto"])
     else:
         rez.append("Следующего шага нет: всё открытое ждёт ответа." if s["zhdyom"] else "Открытых шагов нет.")
+    if s["pora"]:
+        rez.append("Пора повторить: " + "; ".join("%s %s (прошло %d дн.)" % (k["shag"], k["imya"], k["dney"]) for k in s["pora"]) + ".")
     if s["otmetka"]:
         rez.append("Последняя отметка %s, %d дн. назад." % (s["otmetka"], s["otmetka_dney"]))
-    for zag, spisok in (("Рядом, не дожидаясь", s["ryadom"]), ("Ждём", [k for k in s["zhdyom"] if k["status"] != ZHDYOM_RUK]), ("Срок прошёл", s["prosrocheno"])):
+    for zag, spisok in (("Рядом, не дожидаясь", s["ryadom"]), ("Ждём", [k for k in s["zhdyom"] if k["status"] != ZHDYOM_RUK and not k["prosrochen_dney"]])):
         if spisok:
             rez.append(zag + ":")
             rez += ["  - %s" % strokoy(k) for k in spisok]
@@ -593,6 +614,7 @@ def tekst_svod(d, sostoyaniya):
 
 def prochitat_i_proverit(d, put):
     shapka, ryady = prochitat(put)
+    ryady = ubrat_ushedshie(d, shapka, ryady)
     osh = proverit_put(d, shapka, ryady)
     if osh:
         raise OshibkaPuti("%s:\n%s" % (put, "\n".join("  - " + o for o in osh)))

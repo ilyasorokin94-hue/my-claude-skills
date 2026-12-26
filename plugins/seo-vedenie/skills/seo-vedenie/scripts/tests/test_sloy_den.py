@@ -680,6 +680,28 @@ class ZamerPaketa(Baza):
         self.assertEqual(g["kod"], "rost")
         self.assertTrue(any("2026-10-08" in z for z in g["zamechaniya"]), g["zamechaniya"])
 
+    def test_snyatuyu_pravku_ne_sudim(self):
+        """Проект внёс половину: «снятая» правка не разбавляет суд и не держит его."""
+        dopisat = """
+### П-9 · /q2/ · цены
+Статус: %s
+Пакет: ПК-1
+Группа и поиск: «услуга», Google
+Выложено:
+Итог: %s
+"""
+        self.zhurnal(ZHURNAL_PAKETA.replace("Страницы пакета: /p1/, /p2/", "Страницы пакета: /p1/, /p2/, /q2/") + dopisat % ("закрыта", "снята, проект не внёс"))
+        ryad = self.seo / "r.tsv"
+        ryad_po_dnyam(ryad, date(2026, 7, 1), date(2026, 11, 9), lambda d, u: 12 if u in ("/p1/", "/p2/") and d >= date(2026, 10, 3) else 5)
+        argv = ["--baza", str(self.koren), "--google", str(ryad), "--srok", "28", "--segodnya", "2026-11-10", "--json"]
+        for dop in ([], ["--paket", "ПК-1"]):
+            pk1 = {z["paket"]: z for z in json.loads(tiho(zamer_paketa.main, argv + dop)[1])["pakety"]}["ПК-1"]
+            self.assertEqual(pk1["poiskoviki"]["Google"]["kod"], "rost", dop)
+            self.assertFalse([u for u in pk1["stranicy_paketa"] if "q2" in u], dop)
+        self.zhurnal(ZHURNAL_PAKETA + dopisat % ("в ТЗ с 2026-09-20", ""))
+        pk1 = {z["paket"]: z for z in json.loads(tiho(zamer_paketa.main, argv)[1])["pakety"]}["ПК-1"]
+        self.assertIn("не выложены П-9", pk1["poiskoviki"]["Google"]["prichina"])
+
     def test_pravki_bez_paketa_i_bez_adresa(self):
         self.zhurnal(ZHURNAL_PAKETA + """
 ### П-4 · /z/ · цены
@@ -784,6 +806,30 @@ class Storozh(Baza):
         self.assertIn("отчёт клинике (43 дн. назад, запрос «отчёт клинике»)", storozh.tekst([polnyy], segodnya))
         pauza = storozh.proverit_kliniku({"klinika": "x", "baza": self.koren, "etap": "пауза"}, segodnya)
         self.assertEqual(pauza["podoshlo"], [])
+
+    def test_novaya_statya_i_pervyy_otchet_ot_vykladki(self):
+        """Статьи и отчёт это постоянная работа: первый срок идёт от первой выкладки, дальше от последней статьи."""
+        self.zhurnal("""# Журнал правок
+
+### П-1 · /services/a/ · цены
+Статус: выложена
+Пакет: ПК-1
+Выложено: 2026-10-10
+Тип и срок: контент (D+28, D+56)
+
+### П-2 · /blog/b/ · новая статья
+Статус: выложена
+Пакет: нет
+Выложено: %s
+Тип и срок: статья (D+28, D+90, D+180)
+""" % "")
+        dela = lambda den: {x["delo"]: x["data"] for x in storozh.podoshlo(self.seo, den)}
+        self.assertEqual(dela(date(2026, 11, 8)), {})
+        self.assertEqual(dela(date(2026, 11, 9)), {"отчёт клинике": "2026-10-10", "новая статья": "2026-10-10"})
+        put = self.seo / "zhurnal-pravok.md"
+        put.write_text(put.read_text(encoding="utf-8").replace("Выложено: \n", "Выложено: 2026-11-05\n"), encoding="utf-8")
+        self.assertEqual(dela(date(2026, 11, 9)), {"отчёт клинике": "2026-10-10"})
+        self.assertEqual(dela(date(2026, 12, 5))["новая статья"], "2026-11-05")
 
     def test_peresmotra_ne_bylo_srok_ot_pervogo_razbora(self):
         for den in ("2026-08-01", "2026-11-20"):
