@@ -209,7 +209,7 @@ def preduprezhdeniya(sobytiya: list, do, posle, nuzhno: set, strana: str | None 
                      segodnya: date | None = None) -> list:
     """Строки «что могло сдвинуть цифры само», важное сверху.
 
-    nuzhno: о чём отчёт (pokazy, ai, brend, ctr, discover). Событие без поля
+    nuzhno: о чём отчёт (pokazy, kliki, ai, brend, ctr, discover). Событие без поля
     kasaetsya важно всегда.
     """
     segodnya = segodnya or date.today()

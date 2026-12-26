@@ -632,7 +632,7 @@ def cmd_perf(args) -> int:
             bi = sum(x[len(dims) + 1] for x in out if x[len(dims) + 4] == "brand")
             print(f"Бренд: клики {bc}, показы {bi}; небрендовые видимые: клики {seen - bc}, "
                   f"показы {sum(x[len(dims) + 1] for x in out) - bi}")
-    topics = {"pokazy"} | ({"ctr"} if args.compare else set()) | ({"brend"} if args.brand or args.google_brand else set())
+    topics = {"pokazy", "kliki"} | ({"ctr"} if args.compare else set()) | ({"brend"} if args.brand or args.google_brand else set())
     warn_events(prev, (start, end), topics | ({"discover"} if args.type == "discover" else set()), args.country)
     print_table(header, out, args.limit)
     print(f"Файл: {path}")
@@ -838,7 +838,7 @@ def cmd_why(args) -> int:
                 print(f"Оговорка: {text}")
     if days % 7:
         print(f"Период {days} дн. не кратен неделе, выходные легли неровно: берите 28")
-    warn_events(prev, (start, end), {"pokazy", "ctr", "ai"} | ({"discover"} if args.type == "discover" else set()),
+    warn_events(prev, (start, end), {"pokazy", "kliki", "ctr", "ai"} | ({"discover"} if args.type == "discover" else set()),
                 args.country, limit=4)
     header = ["page", "clicks_prev", "clicks", "clicks_delta", "impr_prev", "impr", "noise"]
     path = write_tsv(f"why_{slug(site)}_{start}_{end}{filtry(args)}.tsv", header, out)
@@ -875,7 +875,7 @@ def cmd_trend(args) -> int:
     events, fresh = load_events()
     metric = {"clicks": 1, "impressions": 2}[args.metric]
     shape = razbor.forma([r[metric] for r in rows])
-    topics = {"ctr"} if metric == 1 else {"ctr", "pokazy"}
+    topics = {"ctr", "kliki"} if metric == 1 else {"ctr", "pokazy"}
     if args.type == "discover":
         topics.add("discover")
     out = []

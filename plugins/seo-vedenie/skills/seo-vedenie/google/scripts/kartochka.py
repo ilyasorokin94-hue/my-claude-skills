@@ -66,7 +66,7 @@ def video():
 def kody(tekst):
     """Коды записей, на которые ссылается текст, по порядку и без повторов."""
     naideno = []
-    for m in re.finditer(r"(?<![\d.])(0[1-9]) ((?:№\d+(?:[–-]\d+)?(?: \([^()]*\))?(?:, | и )?)+)", tekst):
+    for m in re.finditer(r"(?<![\d.])(0[1-9]|11) ((?:№\d+(?:[–-]\d+)?(?: \([^()]*\))?(?:, | и )?)+)", tekst):
         naideno += [(m.start(), "%s №%s" % (m[1], a)) for a in re.findall(r"№(\d+)", m[2])]
     for m in re.finditer(r"(?<![\d.])05 ([A-F]\d+)((?:, [A-F]\d+)*)", tekst):
         naideno += [(m.start(), "05 " + a) for a in [m[1]] + re.findall(r"[A-F]\d+", m[2])]

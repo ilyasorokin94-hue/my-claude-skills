@@ -73,7 +73,9 @@ class Zapros(unittest.TestCase):
         kod, t = pusk("--shag", "5.4", "--korotko")
         self.assertEqual((kod, "### T2-16." in t), (0, True))
         self.assertEqual(pusk("--shag", "9.9")[0], 2)
-        self.assertEqual(len(pusk("--spisok", "T6")[1].splitlines()), 28)
+        list_t6 = (Path(__file__).resolve().parents[2] / "baza-znaniy" / "t6-agent.md").read_text(encoding="utf-8")
+        self.assertEqual(len(pusk("--spisok", "T6")[1].splitlines()),
+                         len(re.findall(r"(?m)^### T6-", list_t6)))
 
     def test_net_v_baze(self):
         kod, t = pusk("T9-99", "01 999")

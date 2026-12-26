@@ -69,7 +69,7 @@ class LentaTests(unittest.TestCase):
         for s in zhurnal["sobytiya"]:
             self.assertIn(s["vid"], sobytiya._PORYADOK, s)
             self.assertLessEqual(sobytiya.den(s["s"]), sobytiya.den(s["po"] or s["s"]), s)
-            self.assertLessEqual(set(s.get("kasaetsya", [])), {"pokazy", "ai", "brend", "ctr", "discover"}, s)
+            self.assertLessEqual(set(s.get("kasaetsya", [])), {"pokazy", "kliki", "ai", "brend", "ctr", "discover"}, s)
 
 
 class PreduprezhdeniyaTests(unittest.TestCase):
@@ -98,6 +98,11 @@ class PreduprezhdeniyaTests(unittest.TestCase):
         do, posle = ("2026-04-01", "2026-04-14"), ("2026-04-15", "2026-05-01")
         self.assertIn("искажены", self.spros(do, posle, {"pokazy"}))
         self.assertNotIn("искажены", self.spros(do, posle, {"brend"}))
+
+    def test_skachok_perehodov_viden_tolko_v_perehodah(self):
+        do, posle = ("2026-10-03", "2026-10-30"), ("2026-10-31", "2026-11-27")
+        self.assertIn("подскочили в разы", self.spros(do, posle, {"kliki"}))
+        self.assertNotIn("подскочили в разы", self.spros(do, posle, {"ai"}))
 
     def test_chistoe_okno(self):
         sob, do, posle = sobytiya.chistoe_okno(self.sob, D("2026-12-22"))
